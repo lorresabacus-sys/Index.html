@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trip Route Tracker</title>
+<style>
+  html, body, #map { height: 100%; margin: 0; font-family: Arial, Helvetica, sans-serif; }
+  #panel {
+    position: absolute; top: 10px; left: 10px; z-index: 5;
+    background: #fff; padding: 10px 12px; border-radius: 8px; max-width: 250px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.3); font-size: 14px;
+  }
+  #panel b { font-size: 15px; }
+  #status { margin: 6px 0; color: #333; }
+  button {
+    margin: 4px 6px 0 0; padding: 7px 12px; border: 0; border-radius: 5px;
+    background: #1a73e8; color: #fff; font-size: 14px; cursor: pointer;
+  }
+  button#resetBtn { background: #6b6b6b; }
+  button:disabled { background: #bbb; cursor: default; }
+</style>
+</head>
+<body>
+
+<div id="panel">
+  <div><b id="trip">Trip</b></div>
+  <div id="status">Loading route…</div>
+  <button id="startBtn" disabled>Start trip</button>
+  <button id="resetBtn" disabled>Reset</button>
+</div>
+
+<div id="map"></div>
+
+<script>
+/* ------------------------------------------------------------------
+   CONFIG
+   Replace the key with your Google Maps Platform key. Enable:
+   "Maps JavaScript API", "Directions API", "Geocoding API".
+   Restrict the key to your hosting domain (HTTP referrer).
+------------------------------------------------------------------- */
+const API_KEY   = 'YOUR_GOOGLE_MAPS_API_KEY';
+const SPEED_KMH = 40;   // simulated truck speed while running
+
+/* ------------------------------------------------------------------
+   URL PARAMETERS (sent from AppSheet)
+   o  = loading point   "lat,lng"   (or oa = loading address, fallback)
+   d  = delivery point  "lat,lng"   (or da = delivery address, fallback)
+   v  = current vehicle "lat,lng"   (optional; pin starts here)
+   trip = trip id shown in the panel (optional)
+------------------------------------------------------------------- */
+const params = new URLSearchParams(location.search);
+const $ = id => document.getElementById(id);
+
+let map, geocoder, directions;
+let path = [], cum = [], total = 0, bounds;
+let routeLine, truck;
+let dist = 0, seg = 0, running = false, lastT = 0;
+
+/* ---------- helpers ---------- */
+function haversine(a, b) {                 // metres between two {lat,lng}
+  const R = 6371000, toR = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * toR, dLng = (b.lng - a.lng) * toR;
+  const x = Math.sin(dLat / 2) ** 2 +
+            Math.cos(a.lat * toR) * Math.cos(b.lat * toR) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+function parseLatLng(s) {
+  if (!s) return null;
+  const [lat, lng] = s.split(',').map(v => Number(v.trim()));
+  return (isFinite(lat) && isFinite(lng)) ? { lat, lng } : null;
+}
+
+function resolvePoint(coordParam, addrParam) {
+  const ll = parseLatLng(coordParam);
+  if (ll) return Promise.resolve(ll);
+  if (!addrParam) return Promise.reject(new Error('Missing location'));
+  return new Promise((ok, fail) => geocoder.geocode({ address: addrParam }, (res, status) => {
+    if (status === 'OK') ok(res[0].geometry.location.toJSON());
+    else fail(new Error('Address not found: ' + addrParam));
+  }));
+}
+
+/* ---------- map + route ---------- */
+async function initMap() {
+  geocoder   = new google.maps.Geocoder();
+  directions = new google.maps.DirectionsService();
+  map = new google.maps.Map($('map'), {
+    zoom: 12, center: { lat: 10.5, lng: 123 },
+    mapTypeControl: false, streetViewControl: false
+  });
+  $('trip').textContent = params.get('trip') ? 'Trip ' + params.get('trip') : 'Trip';
+
+  try {
+    const [o, d] = await Promise.all([
+      resolvePoint(params.get('o'), params.get('oa')),
+      resolvePoint(params.get('d'), params.get('da'))
+    ]);
+
+    const res = await directions.route({
+      origin: o, destination: d, travelMode: google.maps.TravelMode.DRIVING
+    });
+
+    // Use the detailed step paths (not the simplified overview_path)
+    const raw = res.routes[0].legs.flatMap(l => l.steps.flatMap(s => s.path));
+    path = raw.map(p => ({ lat: p.lat(), lng: p.lng() }))
+              .filter((p, i, arr) => i === 0 || haversine(p, arr[i - 1]) > 0);
+    if (path.length < 2) throw new Error('Origin and destination are the same');
+
+    // cumulative distance along the route (metres)
+    cum = [0];
+    for (let i = 1; i < path.length; i++) cum[i] = cum[i - 1] + haversine(path[i - 1], path[i]);
+    total = cum[cum.length - 1];
+
+    bounds = new google.maps.LatLngBounds();
+    path.forEach(p => bounds.extend(p));
+    map.fitBounds(bounds);
+
+    routeLine = new google.maps.Polyline({
+      map, path, strokeColor: '#1a73e8', strokeOpacity: 0.85, strokeWeight: 6
+    });
+    new google.maps.Marker({ map, position: path[0], label: 'L', title: 'Loading point' });
+    new google.maps.Marker({ map, position: path[path.length - 1], label: 'D', title: 'Delivery point' });
+    truck = new google.maps.Marker({
+      map, position: path[0], zIndex: 10, title: 'Truck',
+      icon: { path: google.maps.SymbolPath.CIRCLE, scale: 10, fillColor: '#e53935',
+              fillOpacity: 1, strokeColor: '#fff', strokeWeight: 3 }
+    });
+
+    // Optional: start the pin at the vehicle's last known GPS position
+    const v = parseLatLng(params.get('v'));
+    if (v) window.setVehiclePosition(v.lat, v.lng);
+    else render();
+
+    $('startBtn').disabled = false;
+    $('resetBtn').disabled = false;
+    updateStatus();
+  } catch (e) {
+    $('status').textContent = 'Error: ' + e.message;
+  }
+}
+
+/* ---------- drawing the current state ---------- */
+function render() {
+  while (seg < path.length - 2 && cum[seg + 1] <= dist) seg++;   // advance to current segment
+
+  const a = path[seg], b = path[seg + 1];
+  const segLen = cum[seg + 1] - cum[seg];
+  const f = segLen > 0 ? (dist - cum[seg]) / segLen : 0;
+  const pos = { lat: a.lat + (b.lat - a.lat) * f, lng: a.lng + (b.lng - a.lng) * f };
+
+  truck.setPosition(pos);
+  if (!map.getBounds().contains(pos)) map.panTo(pos);
+
+  // The route line now starts at the truck, so the part already driven disappears
+  routeLine.setPath([pos, ...path.slice(seg + 1)]);
+  updateStatus();
+}
+
+function updateStatus() {
+  const left = Math.max(0, total - dist) / 1000;
+  $('status').textContent = left > 0
+    ? `${left.toFixed(2)} km left · ${(total / 1000).toFixed(1)} km total`
+    : 'Arrived at delivery point';
+}
+
+/* ---------- animation ---------- */
+function tick(t) {
+  if (!running) return;
+  dist = Math.min(total, dist + ((t - lastT) / 1000) * (SPEED_KMH * 1000 / 3600));
+  lastT = t;
+  render();
+  if (dist >= total) { finish(); return; }
+  requestAnimationFrame(tick);
+}
+
+function finish() {
+  running = false;
+  routeLine.setPath([path[path.length - 1]]);     // line fully gone
+  truck.setPosition(path[path.length - 1]);
+  $('startBtn').textContent = 'Replay';
+  updateStatus();
+}
+
+function start() {
+  if (dist >= total) reset();
+  running = true;
+  lastT = performance.now();
+  $('startBtn').textContent = 'Pause';
+  requestAnimationFrame(tick);
+}
+
+function pause() {
+  running = false;
+  $('startBtn').textContent = 'Resume';
+}
+
+function reset() {
+  running = false;
+  dist = 0; seg = 0;
+  $('startBtn').textContent = 'Start trip';
+  routeLine.setPath(path);
+  truck.setPosition(path[0]);
+  map.fitBounds(bounds);
+  updateStatus();
+}
+
+$('startBtn').onclick = () => running ? pause() : start();
+$('resetBtn').onclick = reset;
+
+/* ---------- live GPS hook ----------
+   Call from outside with the latest GPS fix, e.g. window.setVehiclePosition(10.3157, 123.8854).
+   The pin snaps to the nearest point on the route and the line trims from there. */
+window.setVehiclePosition = (lat, lng) => {
+  if (path.length < 2) return;
+  let best = 0, bestD = Infinity;
+  for (let i = 0; i < path.length; i++) {
+    const d = haversine({ lat, lng }, path[i]);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  seg  = Math.min(best, path.length - 2);
+  dist = cum[best];
+  render();
+};
+</script>
+
+<script async defer
+  src="https://maps.googleapis.com/maps/api/js?key=YOUR_GOOGLE_MAPS_API_KEY&callback=initMap"></script>
+</body>
+</html>
