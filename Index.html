@@ -183,6 +183,10 @@ async function saveDistanceToGoogleSheet(distanceKmValue) {
     return;
   }
 
+  const gpsString = latestGpsPosition
+    ? `${Number(latestGpsPosition[0]).toFixed(6)}, ${Number(latestGpsPosition[1]).toFixed(6)}`
+    : "";
+
   sheetStatusEl.textContent = "Saving " + distanceKmValue + " Km to Sheet...";
 
   try {
@@ -194,7 +198,8 @@ async function saveDistanceToGoogleSheet(distanceKmValue) {
       },
       body: JSON.stringify({
         tripId: tripId,
-        distanceKm: distanceKmValue
+        distanceKm: distanceKmValue,
+        driverGps: gpsString
       })
     });
 
@@ -349,6 +354,7 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
   if (directMeters <= 50) {
     routeLine.setLatLngs([actualPosition, destination]);
     syncRouteLayers();
+    latestComputedKm = "0.00";
     document.getElementById("status").textContent =
       "Arrived at Destination (0.00 km)";
     return;
