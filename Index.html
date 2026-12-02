@@ -78,7 +78,7 @@ button {
 <div id="panel">
   <b>Fleet Route Tracker</b>
   <div id="status">Loading route...</div>
-  <div id="gpsStatus">Locating GPS...</div>
+  <div id="gpsStatus">Route mode: Origin to Destination</div>
   <div id="sheetStatus">Sheet sync: Waiting for route...</div>
   <div class="btn-row">
     <button onclick="manualSaveDistance()" id="saveBtn">Save KM</button>
@@ -128,7 +128,8 @@ const vehicleStart = getCoordinate(params.get("v"));
 // 2. INITIALIZE FREE OPENSTREETMAP
 // ===================================
 
-const map = L.map("map").setView([10.3157, 123.8854], 12);
+const initialCenter = origin || destination || [10.25, 123.0];
+const map = L.map("map").setView(initialCenter, 10);
 
 L.tileLayer(
   "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -183,8 +184,9 @@ async function saveDistanceToGoogleSheet(distanceKmValue) {
     return;
   }
 
-  const gpsString = latestGpsPosition
-    ? `${Number(latestGpsPosition[0]).toFixed(6)}, ${Number(latestGpsPosition[1]).toFixed(6)}`
+  const activeCoords = vehicleStart || origin || latestGpsPosition;
+  const gpsString = activeCoords
+    ? `${Number(activeCoords[0]).toFixed(6)}, ${Number(activeCoords[1]).toFixed(6)}`
     : "";
 
   sheetStatusEl.textContent = "Saving " + distanceKmValue + " Km to Sheet...";
@@ -245,7 +247,7 @@ function syncRouteLayers() {
 }
 
 // ===================================
-// 6. LOAD FREE OSRM ROUTE (INITIAL PLANNED ROUTE)
+// 6. LOAD FREE OSRM ROUTE (LOADING -> DELIVERY)
 // ===================================
 
 async function loadRoute() {
@@ -314,12 +316,15 @@ async function loadRoute() {
     });
 
     document.getElementById("status").textContent =
-      "Planned Route: " + latestComputedKm + " km";
+      "Route (Loading to Delivery): " + latestComputedKm + " km";
+
+    if (!hasAutoSavedInitialKm && tripId) {
+      hasAutoSavedInitialKm = true;
+      saveDistanceToGoogleSheet(latestComputedKm);
+    }
 
     if (vehicleStart) {
       await recalculateDriverToDestination(vehicleStart[0], vehicleStart[1], true);
-    } else if (latestGpsPosition) {
-      await recalculateDriverToDestination(latestGpsPosition[0], latestGpsPosition[1], true);
     }
 
   } catch (error) {
@@ -331,7 +336,7 @@ async function loadRoute() {
 }
 
 // ===================================
-// 7. DYNAMIC ROUTE FROM DRIVER GPS -> DESTINATION
+// 7. DYNAMIC ROUTE FROM VEHICLE/DRIVER -> DESTINATION
 // ===================================
 
 async function recalculateDriverToDestination(lat, lng, force = false) {
@@ -399,12 +404,7 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
     syncRouteLayers();
 
     document.getElementById("status").textContent =
-      "GPS to Destination: " + updatedDistanceKm + " km";
-
-    if (!hasAutoSavedInitialKm && tripId) {
-      hasAutoSavedInitialKm = true;
-      saveDistanceToGoogleSheet(updatedDistanceKm);
-    }
+      "Route to Destination: " + updatedDistanceKm + " km";
 
   } catch (err) {
     console.warn("Live reroute error:", err.message);
@@ -418,15 +418,14 @@ window.setVehiclePosition = function(lat, lng) {
 };
 
 // ===================================
-// 8. LIVE DEVICE GPS TRACKING (BLUE PIN)
+// 8. OPTIONAL BROWSER PIN ONLY (NO ROUTE OVERRIDE)
 // ===================================
 
 function startLiveLocationTracking() {
   const gpsStatusEl = document.getElementById("gpsStatus");
 
   if (!("geolocation" in navigator)) {
-    gpsStatusEl.textContent = "GPS not supported on this browser.";
-    gpsStatusEl.style.color = "#d93025";
+    gpsStatusEl.textContent = "Viewer GPS not supported.";
     return;
   }
 
@@ -456,7 +455,7 @@ function startLiveLocationTracking() {
           fillOpacity: 1
         })
           .addTo(map)
-          .bindPopup("My Live Location");
+          .bindPopup("Viewer Location (Not used for route)");
       } else {
         myLocationMarker.setLatLng([lat, lng]);
         accuracyCircle.setLatLng([lat, lng]);
@@ -464,17 +463,12 @@ function startLiveLocationTracking() {
       }
 
       syncRouteLayers();
-
-      gpsStatusEl.textContent = "Live GPS active (±" + Math.round(accuracy) + "m)";
-      gpsStatusEl.style.color = "#188038";
-
-      if (!vehicleStart && destination) {
-        recalculateDriverToDestination(lat, lng, false);
-      }
+      gpsStatusEl.textContent = "Viewer GPS (±" + Math.round(accuracy) + "m) - Route locked to trip";
+      gpsStatusEl.style.color = "#555";
     },
     function (err) {
-      gpsStatusEl.textContent = "GPS off/denied: " + err.message;
-      gpsStatusEl.style.color = "#d93025";
+      gpsStatusEl.textContent = "Viewer GPS off: Route still locked to trip";
+      gpsStatusEl.style.color = "#555";
     },
     {
       enableHighAccuracy: true,
@@ -494,7 +488,7 @@ window.resetRoute = function() {
 
   routeLine.setLatLngs(routeCoordinates);
 
-  truckMarker.setLatLng(origin);
+  truckMarker.setLatLng(vehicleStart || origin);
 
   syncRouteLayers();
 
@@ -502,12 +496,12 @@ window.resetRoute = function() {
     padding: [40, 40]
   });
 
+  latestComputedKm = (totalDistance / 1000).toFixed(2);
   document.getElementById("status").textContent =
-    "Planned Route: " +
-    (totalDistance / 1000).toFixed(2) + " km";
+    "Route (Loading to Delivery): " + latestComputedKm + " km";
 
-  if (latestGpsPosition && !vehicleStart) {
-    recalculateDriverToDestination(latestGpsPosition[0], latestGpsPosition[1], true);
+  if (vehicleStart) {
+    recalculateDriverToDestination(vehicleStart[0], vehicleStart[1], true);
   }
 
 };
