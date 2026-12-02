@@ -24,7 +24,7 @@ html, body, #map {
   background: white;
   padding: 14px;
   border-radius: 9px;
-  width: 250px;
+  width: 260px;
   box-shadow: 0 2px 10px rgba(0,0,0,0.2);
 }
 
@@ -45,14 +45,26 @@ html, body, #map {
   color: #1a73e8;
 }
 
-button {
+#sheetStatus {
+  margin-top: 6px;
+  font-size: 11px;
+  color: #555;
+}
+
+.btn-row {
+  display: flex;
+  gap: 8px;
   margin-top: 10px;
+}
+
+button {
   padding: 8px 12px;
   border: none;
   border-radius: 5px;
   background: #1976d2;
   color: white;
   cursor: pointer;
+  font-size: 12px;
 }
 
 #resetBtn {
@@ -67,9 +79,11 @@ button {
   <b>Fleet Route Tracker</b>
   <div id="status">Loading route...</div>
   <div id="gpsStatus">Locating GPS...</div>
-  <button onclick="resetRoute()" id="resetBtn">
-    Reset
-  </button>
+  <div id="sheetStatus">Sheet sync: Waiting for route...</div>
+  <div class="btn-row">
+    <button onclick="manualSaveDistance()" id="saveBtn">Save KM</button>
+    <button onclick="resetRoute()" id="resetBtn">Reset</button>
+  </div>
 </div>
 
 <div id="map"></div>
@@ -77,6 +91,11 @@ button {
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
 <script>
+
+// ===================================
+// 0. GOOGLE APPS SCRIPT WEB APP URL
+// ===================================
+const GOOGLE_SHEET_WEBAPP_URL = "PASTE_YOUR_WEB_APP_URL_HERE";
 
 // ===================================
 // 1. GET APP SHEET URL PARAMETERS
@@ -100,6 +119,7 @@ function getCoordinate(value) {
   return [parts[0], parts[1]];
 }
 
+const tripId = params.get("tripId");
 const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
 const vehicleStart = getCoordinate(params.get("v"));
@@ -134,12 +154,67 @@ let myLocationMarker = null;
 let accuracyCircle = null;
 
 let latestGpsPosition = null;
+let latestComputedKm = null;
+let hasAutoSavedInitialKm = false;
+
 let lastRerouteTime = 0;
 let lastRerouteOrigin = null;
 let isRerouting = false;
 
 // ===================================
-// 4. DISTANCE CALCULATION
+// 4. SEND DISTANCE TO GOOGLE SHEET
+// ===================================
+
+async function saveDistanceToGoogleSheet(distanceKmValue) {
+  const sheetStatusEl = document.getElementById("sheetStatus");
+
+  if (!GOOGLE_SHEET_WEBAPP_URL || GOOGLE_SHEET_WEBAPP_URL.includes("PASTE_YOUR_WEB_APP_URL")) {
+    sheetStatusEl.textContent = "Sheet sync: Web App URL not set.";
+    return;
+  }
+
+  if (!tripId) {
+    sheetStatusEl.textContent = "Sheet sync: Missing tripId in URL.";
+    return;
+  }
+
+  if (!distanceKmValue) {
+    sheetStatusEl.textContent = "Sheet sync: No distance calculated yet.";
+    return;
+  }
+
+  sheetStatusEl.textContent = "Saving " + distanceKmValue + " Km to Sheet...";
+
+  try {
+    await fetch(GOOGLE_SHEET_WEBAPP_URL, {
+      method: "POST",
+      mode: "no-cors",
+      headers: {
+        "Content-Type": "text/plain;charset=utf-8"
+      },
+      body: JSON.stringify({
+        tripId: tripId,
+        distanceKm: distanceKmValue
+      })
+    });
+
+    sheetStatusEl.textContent =
+      "Saved (" + tripId + "): " + distanceKmValue + " Km";
+    sheetStatusEl.style.color = "#188038";
+  } catch (err) {
+    sheetStatusEl.textContent = "Sheet save failed: " + err.message;
+    sheetStatusEl.style.color = "#d93025";
+  }
+}
+
+window.manualSaveDistance = function() {
+  if (latestComputedKm) {
+    saveDistanceToGoogleSheet(latestComputedKm);
+  }
+};
+
+// ===================================
+// 5. DISTANCE CALCULATION
 // ===================================
 
 function distanceBetween(a, b) {
@@ -165,7 +240,7 @@ function syncRouteLayers() {
 }
 
 // ===================================
-// 5. LOAD FREE OSRM ROUTE (INITIAL PLANNED ROUTE)
+// 6. LOAD FREE OSRM ROUTE (INITIAL PLANNED ROUTE)
 // ===================================
 
 async function loadRoute() {
@@ -200,6 +275,7 @@ async function loadRoute() {
     );
 
     totalDistance = data.routes[0].distance;
+    latestComputedKm = (totalDistance / 1000).toFixed(2);
 
     // Wider dark-gray dashed line so it stays visible alongside the blue line
     plannedRouteLine = L.polyline(routeCoordinates, {
@@ -235,8 +311,7 @@ async function loadRoute() {
     });
 
     document.getElementById("status").textContent =
-      "Planned Route: " +
-      (totalDistance / 1000).toFixed(2) + " km";
+      "Planned Route: " + latestComputedKm + " km";
 
     if (vehicleStart) {
       await recalculateDriverToDestination(vehicleStart[0], vehicleStart[1], true);
@@ -253,7 +328,7 @@ async function loadRoute() {
 }
 
 // ===================================
-// 6. DYNAMIC ROUTE FROM DRIVER GPS -> DESTINATION
+// 7. DYNAMIC ROUTE FROM DRIVER GPS -> DESTINATION
 // ===================================
 
 async function recalculateDriverToDestination(lat, lng, force = false) {
@@ -317,11 +392,18 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
     const updatedDistanceMeters = data.routes[0].distance;
     const updatedDistanceKm = (updatedDistanceMeters / 1000).toFixed(2);
 
+    latestComputedKm = updatedDistanceKm;
     routeLine.setLatLngs(updatedRoute);
     syncRouteLayers();
 
     document.getElementById("status").textContent =
       "GPS to Destination: " + updatedDistanceKm + " km";
+
+    // Auto-save ang unang GPS-to-Destination KM ngadto sa Google Sheet
+    if (!hasAutoSavedInitialKm && tripId) {
+      hasAutoSavedInitialKm = true;
+      saveDistanceToGoogleSheet(updatedDistanceKm);
+    }
 
   } catch (err) {
     console.warn("Live reroute error:", err.message);
@@ -335,7 +417,7 @@ window.setVehiclePosition = function(lat, lng) {
 };
 
 // ===================================
-// 7. LIVE DEVICE GPS TRACKING (BLUE PIN)
+// 8. LIVE DEVICE GPS TRACKING (BLUE PIN)
 // ===================================
 
 function startLiveLocationTracking() {
@@ -403,7 +485,7 @@ function startLiveLocationTracking() {
 }
 
 // ===================================
-// 8. RESET ROUTE
+// 9. RESET ROUTE
 // ===================================
 
 window.resetRoute = function() {
@@ -431,7 +513,7 @@ window.resetRoute = function() {
 };
 
 // ===================================
-// 9. START
+// 10. START
 // ===================================
 
 loadRoute();
