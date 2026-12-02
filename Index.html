@@ -95,7 +95,7 @@ button {
 // ===================================
 // 0. GOOGLE APPS SCRIPT WEB APP URL
 // ===================================
-const GOOGLE_SHEET_WEBAPP_URL = "PASTE_YOUR_WEB_APP_URL_HERE";
+const GOOGLE_SHEET_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbztOVZjWqRqRe7zRrlq9ZlJ5zAlJx01RyfuX-oN1wnby1z8to6pR6kHaLiTpwvexWLkPg/exec";
 
 // ===================================
 // 1. GET APP SHEET URL PARAMETERS
@@ -145,8 +145,8 @@ L.tileLayer(
 let routeCoordinates = [];
 let totalDistance = 0;
 
-let plannedRouteLine = null; // Original planned route (gray dashed)
-let routeLine = null;        // Live driver GPS -> destination route (blue solid)
+let plannedRouteLine = null;
+let routeLine = null;
 let truckMarker = null;
 let loadingMarker = null;
 let deliveryMarker = null;
@@ -277,7 +277,6 @@ async function loadRoute() {
     totalDistance = data.routes[0].distance;
     latestComputedKm = (totalDistance / 1000).toFixed(2);
 
-    // Wider dark-gray dashed line so it stays visible alongside the blue line
     plannedRouteLine = L.polyline(routeCoordinates, {
       color: "#4a4a4a",
       weight: 9,
@@ -285,7 +284,6 @@ async function loadRoute() {
       dashArray: "10, 8"
     }).addTo(map);
 
-    // Solid blue line for active route to destination
     routeLine = L.polyline(routeCoordinates, {
       color: "#1976D2",
       weight: 5,
@@ -347,7 +345,6 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
     truckMarker.setLatLng(actualPosition);
   }
 
-  // Check if driver is already within 50m of destination
   const directMeters = distanceBetween(actualPosition, destination);
   if (directMeters <= 50) {
     routeLine.setLatLngs([actualPosition, destination]);
@@ -359,7 +356,6 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
 
   const now = Date.now();
 
-  // Throttle API requests: at least 5 seconds interval and 20m movement
   if (!force) {
     if (now - lastRerouteTime < 5000) return;
     if (lastRerouteOrigin && distanceBetween(lastRerouteOrigin, actualPosition) < 20) {
@@ -399,7 +395,6 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
     document.getElementById("status").textContent =
       "GPS to Destination: " + updatedDistanceKm + " km";
 
-    // Auto-save ang unang GPS-to-Destination KM ngadto sa Google Sheet
     if (!hasAutoSavedInitialKm && tripId) {
       hasAutoSavedInitialKm = true;
       saveDistanceToGoogleSheet(updatedDistanceKm);
@@ -467,7 +462,6 @@ function startLiveLocationTracking() {
       gpsStatusEl.textContent = "Live GPS active (±" + Math.round(accuracy) + "m)";
       gpsStatusEl.style.color = "#188038";
 
-      // Update route & distance directly from live driver GPS to destination
       if (!vehicleStart && destination) {
         recalculateDriverToDestination(lat, lng, false);
       }
