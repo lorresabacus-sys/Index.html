@@ -24,7 +24,7 @@ html, body, #map {
   background: white;
   padding: 14px;
   border-radius: 9px;
-  width: 275px;
+  width: 280px;
   box-shadow: 0 2px 10px rgba(0,0,0,0.2);
 }
 
@@ -35,8 +35,8 @@ html, body, #map {
 #status {
   margin-top: 10px;
   font-size: 13px;
-  color: #333;
-  line-height: 1.4;
+  color: #222;
+  line-height: 1.45;
 }
 
 #gpsStatus {
@@ -80,7 +80,7 @@ button {
   <b>Fleet Route Tracker</b>
   <div id="status">Waiting for driver GPS & destination...</div>
   <div id="gpsStatus">Driver GPS: Standby</div>
-  <div id="sheetStatus">Sheet sync: Waiting for delivery completion...</div>
+  <div id="sheetStatus">Sheet sync: Waiting for arrival at destination...</div>
   <div class="btn-row">
     <button onclick="manualSaveDistance()" id="saveBtn">Save KM</button>
     <button onclick="resetRoute()" id="resetBtn">Reset</button>
@@ -104,7 +104,7 @@ const TRACCAR_POLL_MS = 10000;
 const ARRIVAL_THRESHOLD_METERS = 50;
 
 // ===================================
-// 1. URL PARAMETERS (NO FLAT TRIP FORM REQUIRED)
+// 1. URL PARAMETERS
 // ===================================
 const params = new URLSearchParams(window.location.search);
 
@@ -143,22 +143,24 @@ L.tileLayer(
 ).addTo(map);
 
 // ===================================
-// 3. STATE & LAYERS
+// 3. RECORDED PATHWAY STATE & LAYERS
 // ===================================
-let travelledPoints = [];
+let startOriginPoint = driverCoords ? [...driverCoords] : null;
+let travelledPoints = []; // Records every point the driver moves through
 let totalTravelledMeters = 0;
 let latestComputedKm = null;
 let isDeliveryCompleted = deliveredParam;
 let hasAutoSavedFinalKm = false;
 
-let routeLine = null;
+let recordedPathwayLine = null;
 let truckMarker = null;
+let startMarker = null;
 let deliveryMarker = null;
 
 // ===================================
 // 4. SAVE TOTAL DISTANCE TO GOOGLE SHEET
 // ===================================
-async function saveDistanceToGoogleSheet(distanceKmValue) {
+async function saveDistanceToGoogleSheet(distanceKmValue, statusLabel = "Delivered") {
   const sheetStatusEl = document.getElementById("sheetStatus");
 
   if (!GOOGLE_SHEET_WEBAPP_URL || GOOGLE_SHEET_WEBAPP_URL.includes("PASTE_YOUR_WEB_APP_URL")) {
@@ -167,7 +169,7 @@ async function saveDistanceToGoogleSheet(distanceKmValue) {
   }
 
   if (!distanceKmValue) {
-    sheetStatusEl.textContent = "Sheet sync: No total KM yet.";
+    sheetStatusEl.textContent = "Sheet sync: No total distance yet.";
     return;
   }
 
@@ -187,12 +189,14 @@ async function saveDistanceToGoogleSheet(distanceKmValue) {
       body: JSON.stringify({
         tripId: tripId,
         distanceKm: distanceKmValue,
+        travelledKm: (totalTravelledMeters / 1000).toFixed(2),
+        pointsCount: travelledPoints.length,
         driverGps: gpsString,
-        status: "Completed"
+        status: statusLabel
       })
     });
 
-    sheetStatusEl.textContent = "Saved Total KM: " + distanceKmValue + " km";
+    sheetStatusEl.textContent = "Saved (" + statusLabel + "): " + distanceKmValue + " km";
     sheetStatusEl.style.color = "#188038";
   } catch (err) {
     sheetStatusEl.textContent = "Sheet save failed: " + err.message;
@@ -201,23 +205,42 @@ async function saveDistanceToGoogleSheet(distanceKmValue) {
 }
 
 window.manualSaveDistance = function() {
-  if (latestComputedKm) {
-    saveDistanceToGoogleSheet(latestComputedKm);
-  }
+  const kmToSave = latestComputedKm || (totalTravelledMeters / 1000).toFixed(2);
+  saveDistanceToGoogleSheet(kmToSave, isDeliveryCompleted ? "Delivered" : "In Transit");
 };
 
 // ===================================
-// 5. HELPERS & ROUTE REVEAL AFTER DELIVERY
+// 5. HELPERS & RECORDED PATHWAY RENDERING
 // ===================================
 function distanceBetween(a, b) {
   return map.distance(L.latLng(a[0], a[1]), L.latLng(b[0], b[1]));
 }
 
+function recordPointToPathway(pt) {
+  if (travelledPoints.length === 0) {
+    travelledPoints.push(pt);
+    return;
+  }
+  const prev = travelledPoints[travelledPoints.length - 1];
+  const stepMeters = distanceBetween(prev, pt);
+  // Record every movement >= 2 meters along the driver's actual path
+  if (stepMeters >= 2) {
+    totalTravelledMeters += stepMeters;
+    travelledPoints.push(pt);
+  }
+}
+
 function initMarkers() {
+  if (startOriginPoint && !startMarker) {
+    startMarker = L.marker(startOriginPoint)
+      .addTo(map)
+      .bindPopup("Gikan / Starting Point");
+  }
+
   if (destination && !deliveryMarker) {
     deliveryMarker = L.marker(destination)
       .addTo(map)
-      .bindPopup("Destination");
+      .bindPopup("Destination (Gi-deliveran)");
   }
 
   if (driverCoords) {
@@ -232,68 +255,51 @@ function initMarkers() {
   }
 }
 
-async function showCompletedRouteAndTotalKm() {
-  if (!destination) return;
+function revealRecordedPathway() {
+  const fullPath = [...travelledPoints];
 
-  // Route line is revealed only after delivery / arrival at destination
-  let kmValue = (totalTravelledMeters / 1000).toFixed(2);
-  let lineCoords = travelledPoints.length >= 2 ? travelledPoints : null;
-
-  if (driverCoords) {
-    try {
-      const startPt = travelledPoints.length ? travelledPoints[0] : driverCoords;
-      const osrmUrl =
-        "https://router.project-osrm.org/route/v1/driving/" +
-        startPt[1] + "," + startPt[0] + ";" +
-        destination[1] + "," + destination[0] +
-        "?overview=full&geometries=geojson";
-
-      const res = await fetch(osrmUrl);
-      const data = await res.json();
-
-      if (res.ok && data.code === "Ok" && data.routes && data.routes.length) {
-        lineCoords = data.routes[0].geometry.coordinates.map(p => [p[1], p[0]]);
-        const roadKm = (data.routes[0].distance / 1000).toFixed(2);
-        if (totalTravelledMeters <= 0) {
-          kmValue = roadKm;
-        }
+  if (destination) {
+    const lastPt = fullPath.length ? fullPath[fullPath.length - 1] : driverCoords;
+    if (lastPt) {
+      const tailMeters = distanceBetween(lastPt, destination);
+      if (tailMeters > 2) {
+        totalTravelledMeters += tailMeters;
       }
-    } catch (e) {
-      // Fallback to recorded travelled points if OSRM is unreachable
+      fullPath.push(destination);
     }
   }
 
-  if (!lineCoords && driverCoords) {
-    lineCoords = [driverCoords, destination];
-  }
-
-  if (lineCoords) {
-    if (!routeLine) {
-      routeLine = L.polyline(lineCoords, {
+  if (fullPath.length >= 2) {
+    if (!recordedPathwayLine) {
+      recordedPathwayLine = L.polyline(fullPath, {
         color: "#1976D2",
         weight: 5,
         opacity: 0.95
       }).addTo(map);
     } else {
-      routeLine.setLatLngs(lineCoords);
+      recordedPathwayLine.setLatLngs(fullPath);
     }
-    map.fitBounds(routeLine.getBounds(), { padding: [40, 40] });
+    map.fitBounds(recordedPathwayLine.getBounds(), { padding: [40, 40] });
   }
 
-  latestComputedKm = kmValue;
-  document.getElementById("status").textContent =
-    "Delivered! Total Distance Travelled: " + latestComputedKm + " km";
+  const finalKm = (totalTravelledMeters / 1000).toFixed(2);
+  latestComputedKm = finalKm;
+
+  document.getElementById("status").innerHTML =
+    `<b>Delivered! Arrived at Destination</b><br>` +
+    `<b>Total Distance Travelled: ${finalKm} km</b><br>` +
+    `Recorded Points: ${fullPath.length}`;
 
   if (!hasAutoSavedFinalKm) {
     hasAutoSavedFinalKm = true;
-    saveDistanceToGoogleSheet(latestComputedKm);
+    saveDistanceToGoogleSheet(finalKm, "Delivered");
   }
 }
 
 // ===================================
-// 6. UPDATE DRIVER GPS -> DESTINATION FLOW
+// 6. UPDATE DRIVER GPS & RECORD EVERY MOVE
 // ===================================
-async function updateDriverGps(lat, lng, markDelivered = false) {
+function updateDriverGps(lat, lng, markDelivered = false) {
   const pt = [Number(lat), Number(lng)];
   if (
     !Number.isFinite(pt[0]) ||
@@ -302,17 +308,11 @@ async function updateDriverGps(lat, lng, markDelivered = false) {
     Math.abs(pt[1]) > 180
   ) return;
 
-  if (driverCoords && travelledPoints.length > 0) {
-    const prev = travelledPoints[travelledPoints.length - 1];
-    const stepMeters = distanceBetween(prev, pt);
-    if (stepMeters >= 5) {
-      totalTravelledMeters += stepMeters;
-      travelledPoints.push(pt);
-    }
-  } else {
-    travelledPoints.push(pt);
+  if (!startOriginPoint) {
+    startOriginPoint = [...pt];
   }
 
+  recordPointToPathway(pt);
   driverCoords = pt;
   initMarkers();
 
@@ -321,26 +321,32 @@ async function updateDriverGps(lat, lng, markDelivered = false) {
     `Driver GPS (${who}${pt[0].toFixed(5)}, ${pt[1].toFixed(5)})`;
   document.getElementById("gpsStatus").style.color = "#188038";
 
+  const travelledKm = (totalTravelledMeters / 1000).toFixed(2);
+  latestComputedKm = travelledKm;
+
   if (!destination) {
-    document.getElementById("status").textContent =
-      "Tracking Driver GPS (No destination set yet)";
+    document.getElementById("status").innerHTML =
+      `<b>Total Distance Travelled: ${travelledKm} km</b><br>` +
+      `Recorded Points: ${travelledPoints.length} (Waiting for destination...)`;
     return;
   }
 
   const distToDestMeters = distanceBetween(pt, destination);
-  const distToDestKm = (distToDestMeters / 1000).toFixed(2);
+  const remKm = (distToDestMeters / 1000).toFixed(2);
 
-  if (markDelivered || distToDestMeters <= ARRIVAL_THRESHOLD_METERS) {
+  if (markDelivered || isDeliveryCompleted || distToDestMeters <= ARRIVAL_THRESHOLD_METERS) {
     isDeliveryCompleted = true;
-    await showCompletedRouteAndTotalKm();
+    revealRecordedPathway();
   } else {
-    // Before delivery: keep routeLine hidden, focus on Driver GPS -> Destination
-    if (routeLine && map.hasLayer(routeLine)) {
-      map.removeLayer(routeLine);
-      routeLine = null;
+    // Recorded in travelledPoints, pathway line stays hidden until arrival/delivery
+    if (recordedPathwayLine && map.hasLayer(recordedPathwayLine)) {
+      map.removeLayer(recordedPathwayLine);
+      recordedPathwayLine = null;
     }
-    document.getElementById("status").textContent =
-      "In Transit (Driver to Destination): " + distToDestKm + " km remaining";
+
+    document.getElementById("status").innerHTML =
+      `<b>Distance Travelled: ${travelledKm} km</b><br>` +
+      `On the way (${remKm} km left) • Recorded pts: ${travelledPoints.length}`;
   }
 }
 
@@ -350,7 +356,7 @@ window.setVehiclePosition = function(lat, lng, markDelivered = false) {
 
 window.completeDelivery = function() {
   isDeliveryCompleted = true;
-  showCompletedRouteAndTotalKm();
+  revealRecordedPathway();
 };
 
 // ===================================
@@ -374,7 +380,7 @@ async function pollTraccar() {
     const delivered = Boolean(data.delivered);
 
     if (Number.isFinite(lat) && Number.isFinite(lng)) {
-      await updateDriverGps(lat, lng, delivered);
+      updateDriverGps(lat, lng, delivered);
     }
   } catch (err) {
     console.warn("Traccar poll error:", err.message);
@@ -385,19 +391,20 @@ async function pollTraccar() {
 // 8. RESET
 // ===================================
 window.resetRoute = function() {
+  startOriginPoint = driverCoords ? [...driverCoords] : null;
   travelledPoints = driverCoords ? [driverCoords] : [];
   totalTravelledMeters = 0;
   latestComputedKm = null;
   isDeliveryCompleted = false;
   hasAutoSavedFinalKm = false;
 
-  if (routeLine && map.hasLayer(routeLine)) {
-    map.removeLayer(routeLine);
-    routeLine = null;
+  if (recordedPathwayLine && map.hasLayer(recordedPathwayLine)) {
+    map.removeLayer(recordedPathwayLine);
+    recordedPathwayLine = null;
   }
 
   document.getElementById("sheetStatus").textContent =
-    "Sheet sync: Waiting for delivery completion...";
+    "Sheet sync: Waiting for arrival at destination...";
   document.getElementById("sheetStatus").style.color = "#555";
 
   if (driverCoords) {
