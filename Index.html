@@ -38,6 +38,12 @@ html, body, #map {
   color: #333;
 }
 
+#gpsStatus {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #1a73e8;
+}
+
 button {
   margin-top: 10px;
   padding: 8px 12px;
@@ -59,6 +65,7 @@ button {
 <div id="panel">
   <b>Fleet Route Tracker</b>
   <div id="status">Loading route...</div>
+  <div id="gpsStatus">Locating GPS...</div>
   <button onclick="resetRoute()" id="resetBtn">
     Reset
   </button>
@@ -111,7 +118,7 @@ L.tileLayer(
 ).addTo(map);
 
 // ===================================
-// 3. ROUTE VARIABLES
+// 3. ROUTE & GPS VARIABLES
 // ===================================
 
 let routeCoordinates = [];
@@ -122,8 +129,11 @@ let routeLine = null;
 let truckMarker = null;
 let loadingMarker = null;
 let deliveryMarker = null;
+let myLocationMarker = null;
+let accuracyCircle = null;
 
 let currentDistance = 0;
+let latestGpsPosition = null;
 
 // ===================================
 // 4. DISTANCE CALCULATION
@@ -212,6 +222,8 @@ async function loadRoute() {
 
     if (vehicleStart) {
       setVehiclePosition(vehicleStart[0], vehicleStart[1]);
+    } else if (latestGpsPosition) {
+      setVehiclePosition(latestGpsPosition[0], latestGpsPosition[1]);
     }
 
   } catch (error) {
@@ -277,7 +289,73 @@ window.setVehiclePosition = function(lat, lng) {
 };
 
 // ===================================
-// 7. RESET ROUTE
+// 7. LIVE DEVICE GPS TRACKING (BLUE PIN)
+// ===================================
+
+function startLiveLocationTracking() {
+  const gpsStatusEl = document.getElementById("gpsStatus");
+
+  if (!("geolocation" in navigator)) {
+    gpsStatusEl.textContent = "GPS not supported on this browser.";
+    gpsStatusEl.style.color = "#d93025";
+    return;
+  }
+
+  navigator.geolocation.watchPosition(
+    function (pos) {
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      const accuracy = pos.coords.accuracy;
+
+      latestGpsPosition = [lat, lng];
+
+      if (!myLocationMarker) {
+        accuracyCircle = L.circle([lat, lng], {
+          radius: accuracy,
+          color: "#1a73e8",
+          fillColor: "#1a73e8",
+          fillOpacity: 0.12,
+          weight: 1
+        }).addTo(map);
+
+        myLocationMarker = L.circleMarker([lat, lng], {
+          radius: 9,
+          fillColor: "#1a73e8",
+          color: "#ffffff",
+          weight: 3,
+          opacity: 1,
+          fillOpacity: 1
+        })
+          .addTo(map)
+          .bindPopup("My Live Location");
+      } else {
+        myLocationMarker.setLatLng([lat, lng]);
+        accuracyCircle.setLatLng([lat, lng]);
+        accuracyCircle.setRadius(accuracy);
+      }
+
+      gpsStatusEl.textContent = "Live GPS active (±" + Math.round(accuracy) + "m)";
+      gpsStatusEl.style.color = "#188038";
+
+      // Update live truck marker & remaining route if no fixed 'v' parameter was passed
+      if (!vehicleStart) {
+        setVehiclePosition(lat, lng);
+      }
+    },
+    function (err) {
+      gpsStatusEl.textContent = "GPS off/denied: " + err.message;
+      gpsStatusEl.style.color = "#d93025";
+    },
+    {
+      enableHighAccuracy: true,
+      maximumAge: 5000,
+      timeout: 15000
+    }
+  );
+}
+
+// ===================================
+// 8. RESET ROUTE
 // ===================================
 
 window.resetRoute = function() {
@@ -301,10 +379,11 @@ window.resetRoute = function() {
 };
 
 // ===================================
-// 8. START
+// 9. START
 // ===================================
 
 loadRoute();
+startLiveLocationTracking();
 
 </script>
 
