@@ -1,4 +1,4 @@
-!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -25,7 +25,7 @@ html, body, #map {
   padding: 14px;
   border-radius: 9px;
   width: 250px;
-  box-shadow: 0 2px 10px #999;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.2);
 }
 
 #panel b {
@@ -149,6 +149,21 @@ function distanceBetween(a, b) {
   );
 }
 
+function syncRouteLayers() {
+  if (plannedRouteLine && map.hasLayer(plannedRouteLine)) {
+    plannedRouteLine.bringToBack();
+  }
+  if (routeLine && map.hasLayer(routeLine)) {
+    routeLine.bringToFront();
+  }
+  if (truckMarker && map.hasLayer(truckMarker)) {
+    truckMarker.setZIndexOffset(500);
+  }
+  if (myLocationMarker && map.hasLayer(myLocationMarker)) {
+    myLocationMarker.bringToFront();
+  }
+}
+
 // ===================================
 // 5. LOAD FREE OSRM ROUTE (INITIAL PLANNED ROUTE)
 // ===================================
@@ -186,19 +201,19 @@ async function loadRoute() {
 
     totalDistance = data.routes[0].distance;
 
-    // Dashed gray line for original planned pathway (Loading -> Delivery)
+    // Wider dark-gray dashed line so it stays visible alongside the blue line
     plannedRouteLine = L.polyline(routeCoordinates, {
-      color: "#757575",
-      weight: 4,
-      opacity: 0.7,
-      dashArray: "8, 8"
+      color: "#4a4a4a",
+      weight: 9,
+      opacity: 0.65,
+      dashArray: "10, 8"
     }).addTo(map);
 
     // Solid blue line for active route to destination
     routeLine = L.polyline(routeCoordinates, {
       color: "#1976D2",
-      weight: 6,
-      opacity: 0.9
+      weight: 5,
+      opacity: 0.95
     }).addTo(map);
 
     loadingMarker = L.marker(origin)
@@ -213,7 +228,9 @@ async function loadRoute() {
       .addTo(map)
       .bindPopup("Truck / Driver Location");
 
-    map.fitBounds(routeLine.getBounds(), {
+    syncRouteLayers();
+
+    map.fitBounds(plannedRouteLine.getBounds(), {
       padding: [40, 40]
     });
 
@@ -259,6 +276,7 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
   const directMeters = distanceBetween(actualPosition, destination);
   if (directMeters <= 50) {
     routeLine.setLatLngs([actualPosition, destination]);
+    syncRouteLayers();
     document.getElementById("status").textContent =
       "Arrived at Destination (0.00 km)";
     return;
@@ -300,6 +318,7 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
     const updatedDistanceKm = (updatedDistanceMeters / 1000).toFixed(2);
 
     routeLine.setLatLngs(updatedRoute);
+    syncRouteLayers();
 
     document.getElementById("status").textContent =
       "GPS to Destination: " + updatedDistanceKm + " km";
@@ -361,6 +380,8 @@ function startLiveLocationTracking() {
         accuracyCircle.setRadius(accuracy);
       }
 
+      syncRouteLayers();
+
       gpsStatusEl.textContent = "Live GPS active (±" + Math.round(accuracy) + "m)";
       gpsStatusEl.style.color = "#188038";
 
@@ -393,7 +414,9 @@ window.resetRoute = function() {
 
   truckMarker.setLatLng(origin);
 
-  map.fitBounds(routeLine.getBounds(), {
+  syncRouteLayers();
+
+  map.fitBounds(plannedRouteLine.getBounds(), {
     padding: [40, 40]
   });
 
