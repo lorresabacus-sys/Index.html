@@ -24,7 +24,7 @@ html, body, #map {
   background: white;
   padding: 14px;
   border-radius: 9px;
-  width: 270px;
+  width: 275px;
   box-shadow: 0 2px 10px rgba(0,0,0,0.2);
 }
 
@@ -78,9 +78,9 @@ button {
 
 <div id="panel">
   <b>Fleet Route Tracker</b>
-  <div id="status">Loading route...</div>
-  <div id="gpsStatus">Driver GPS: Waiting for Traccar / v param...</div>
-  <div id="sheetStatus">Sheet sync: Waiting for route...</div>
+  <div id="status">Waiting for driver GPS & destination...</div>
+  <div id="gpsStatus">Driver GPS: Standby</div>
+  <div id="sheetStatus">Sheet sync: Waiting for delivery completion...</div>
   <div class="btn-row">
     <button onclick="manualSaveDistance()" id="saveBtn">Save KM</button>
     <button onclick="resetRoute()" id="resetBtn">Reset</button>
@@ -98,21 +98,19 @@ button {
 // ===================================
 const GOOGLE_SHEET_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbzi8HebLj59GpkORG4jvFlMGC91RWJ5c5NluDamK7CMgZ5tmGrONC5y2Ngbz3K5df0UNA/exec";
 
-// Optional: JSON endpoint / proxy returning { name, lat, lng } for driver/deviceId
+// Optional JSON feed/proxy returning { name, lat, lng, delivered }
 const TRACCAR_FEED_URL = "";
-const TRACCAR_POLL_MS = 15000;
+const TRACCAR_POLL_MS = 10000;
+const ARRIVAL_THRESHOLD_METERS = 50;
 
 // ===================================
-// 1. GET APP SHEET URL PARAMETERS
+// 1. URL PARAMETERS (NO FLAT TRIP FORM REQUIRED)
 // ===================================
-
 const params = new URLSearchParams(window.location.search);
 
 function getCoordinate(value) {
   if (!value) return null;
-
   const parts = value.split(",").map(Number);
-
   if (
     parts.length !== 2 ||
     !Number.isFinite(parts[0]) ||
@@ -120,23 +118,21 @@ function getCoordinate(value) {
     Math.abs(parts[0]) > 90 ||
     Math.abs(parts[1]) > 180
   ) return null;
-
   return [parts[0], parts[1]];
 }
 
-const tripId = params.get("tripId");
-const origin = getCoordinate(params.get("o"));
+const tripId = params.get("tripId") || "";
 const destination = getCoordinate(params.get("d"));
-let vehicleCoords = getCoordinate(params.get("v"));
+let driverCoords = getCoordinate(params.get("v")) || getCoordinate(params.get("o"));
 const driverParam = params.get("driver") || "";
 const deviceIdParam = params.get("deviceId") || "";
+const deliveredParam = params.get("delivered") === "1" || params.get("status") === "delivered";
 
 // ===================================
-// 2. INITIALIZE FREE OPENSTREETMAP
+// 2. INITIALIZE MAP
 // ===================================
-
-const initialCenter = vehicleCoords || origin || destination || [10.25, 123.0];
-const map = L.map("map").setView(initialCenter, 10);
+const initialCenter = driverCoords || destination || [10.33, 123.91];
+const map = L.map("map").setView(initialCenter, 13);
 
 L.tileLayer(
   "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -147,29 +143,21 @@ L.tileLayer(
 ).addTo(map);
 
 // ===================================
-// 3. ROUTE & DRIVER GPS VARIABLES
+// 3. STATE & LAYERS
 // ===================================
+let travelledPoints = [];
+let totalTravelledMeters = 0;
+let latestComputedKm = null;
+let isDeliveryCompleted = deliveredParam;
+let hasAutoSavedFinalKm = false;
 
-let routeCoordinates = [];
-let totalDistance = 0;
-
-let plannedRouteLine = null;
 let routeLine = null;
 let truckMarker = null;
-let loadingMarker = null;
 let deliveryMarker = null;
 
-let latestComputedKm = null;
-let hasAutoSavedInitialKm = false;
-
-let lastRerouteTime = 0;
-let lastRerouteOrigin = null;
-let isRerouting = false;
-
 // ===================================
-// 4. SEND DISTANCE TO GOOGLE SHEET
+// 4. SAVE TOTAL DISTANCE TO GOOGLE SHEET
 // ===================================
-
 async function saveDistanceToGoogleSheet(distanceKmValue) {
   const sheetStatusEl = document.getElementById("sheetStatus");
 
@@ -178,22 +166,16 @@ async function saveDistanceToGoogleSheet(distanceKmValue) {
     return;
   }
 
-  if (!tripId) {
-    sheetStatusEl.textContent = "Sheet sync: Missing tripId in URL.";
-    return;
-  }
-
   if (!distanceKmValue) {
-    sheetStatusEl.textContent = "Sheet sync: No distance calculated yet.";
+    sheetStatusEl.textContent = "Sheet sync: No total KM yet.";
     return;
   }
 
-  const activeCoords = vehicleCoords || origin;
-  const gpsString = activeCoords
-    ? `${Number(activeCoords[0]).toFixed(6)}, ${Number(activeCoords[1]).toFixed(6)}`
+  const gpsString = driverCoords
+    ? `${Number(driverCoords[0]).toFixed(6)}, ${Number(driverCoords[1]).toFixed(6)}`
     : "";
 
-  sheetStatusEl.textContent = "Saving " + distanceKmValue + " Km to Sheet...";
+  sheetStatusEl.textContent = "Saving Total KM (" + distanceKmValue + " km) to Sheet...";
 
   try {
     await fetch(GOOGLE_SHEET_WEBAPP_URL, {
@@ -205,12 +187,12 @@ async function saveDistanceToGoogleSheet(distanceKmValue) {
       body: JSON.stringify({
         tripId: tripId,
         distanceKm: distanceKmValue,
-        driverGps: gpsString
+        driverGps: gpsString,
+        status: "Completed"
       })
     });
 
-    sheetStatusEl.textContent =
-      "Saved (" + tripId + "): " + distanceKmValue + " Km";
+    sheetStatusEl.textContent = "Saved Total KM: " + distanceKmValue + " km";
     sheetStatusEl.style.color = "#188038";
   } catch (err) {
     sheetStatusEl.textContent = "Sheet save failed: " + err.message;
@@ -225,228 +207,157 @@ window.manualSaveDistance = function() {
 };
 
 // ===================================
-// 5. DISTANCE CALCULATION
+// 5. HELPERS & ROUTE REVEAL AFTER DELIVERY
 // ===================================
-
 function distanceBetween(a, b) {
-  return map.distance(
-    L.latLng(a[0], a[1]),
-    L.latLng(b[0], b[1])
-  );
+  return map.distance(L.latLng(a[0], a[1]), L.latLng(b[0], b[1]));
 }
 
-function syncRouteLayers() {
-  if (plannedRouteLine && map.hasLayer(plannedRouteLine)) {
-    plannedRouteLine.bringToBack();
-  }
-  if (routeLine && map.hasLayer(routeLine)) {
-    routeLine.bringToFront();
-  }
-  if (truckMarker && map.hasLayer(truckMarker)) {
-    truckMarker.setZIndexOffset(500);
-  }
-}
-
-// ===================================
-// 6. LOAD FREE OSRM ROUTE (LOADING -> DELIVERY)
-// ===================================
-
-async function loadRoute() {
-
-  if (!origin || !destination) {
-    document.getElementById("status").textContent =
-      "Error: Missing loading or delivery coordinates. Check URL parameters o and d.";
-    return;
-  }
-
-  try {
-
-    document.getElementById("status").textContent =
-      "Calculating road route...";
-
-    const url =
-      "https://router.project-osrm.org/route/v1/driving/" +
-      origin[1] + "," + origin[0] + ";" +
-      destination[1] + "," + destination[0] +
-      "?overview=full&geometries=geojson";
-
-    const response = await fetch(url);
-    const data = await response.json();
-
-    if (!response.ok || data.code !== "Ok" ||
-        !data.routes || !data.routes.length) {
-      throw new Error(data.message || "Route unavailable");
-    }
-
-    routeCoordinates = data.routes[0].geometry.coordinates.map(
-      point => [point[1], point[0]]
-    );
-
-    totalDistance = data.routes[0].distance;
-    latestComputedKm = (totalDistance / 1000).toFixed(2);
-
-    plannedRouteLine = L.polyline(routeCoordinates, {
-      color: "#4a4a4a",
-      weight: 9,
-      opacity: 0.65,
-      dashArray: "10, 8"
-    }).addTo(map);
-
-    routeLine = L.polyline(routeCoordinates, {
-      color: "#1976D2",
-      weight: 5,
-      opacity: 0.95
-    }).addTo(map);
-
-    loadingMarker = L.marker(origin)
-      .addTo(map)
-      .bindPopup("Loading Point");
-
+function initMarkers() {
+  if (destination && !deliveryMarker) {
     deliveryMarker = L.marker(destination)
       .addTo(map)
-      .bindPopup("Delivery Point");
+      .bindPopup("Destination");
+  }
 
-    const initialTruckPos = vehicleCoords || origin;
-    const truckLabel = driverParam
-      ? `Driver: ${driverParam}`
-      : "Driver / Truck Location";
-
-    truckMarker = L.marker(initialTruckPos)
-      .addTo(map)
-      .bindPopup(truckLabel);
-
-    syncRouteLayers();
-
-    map.fitBounds(plannedRouteLine.getBounds(), {
-      padding: [40, 40]
-    });
-
-    document.getElementById("status").textContent =
-      "Route (Loading to Delivery): " + latestComputedKm + " km";
-
-    if (!hasAutoSavedInitialKm && tripId) {
-      hasAutoSavedInitialKm = true;
-      saveDistanceToGoogleSheet(latestComputedKm);
+  if (driverCoords) {
+    if (!truckMarker) {
+      const label = driverParam ? `Driver: ${driverParam}` : "Driver GPS";
+      truckMarker = L.marker(driverCoords)
+        .addTo(map)
+        .bindPopup(label);
+    } else {
+      truckMarker.setLatLng(driverCoords);
     }
+  }
+}
 
-    if (vehicleCoords) {
-      await recalculateDriverToDestination(vehicleCoords[0], vehicleCoords[1], true);
+async function showCompletedRouteAndTotalKm() {
+  if (!destination) return;
+
+  // Route line is revealed only after delivery / arrival at destination
+  let kmValue = (totalTravelledMeters / 1000).toFixed(2);
+  let lineCoords = travelledPoints.length >= 2 ? travelledPoints : null;
+
+  if (driverCoords) {
+    try {
+      const startPt = travelledPoints.length ? travelledPoints[0] : driverCoords;
+      const osrmUrl =
+        "https://router.project-osrm.org/route/v1/driving/" +
+        startPt[1] + "," + startPt[0] + ";" +
+        destination[1] + "," + destination[0] +
+        "?overview=full&geometries=geojson";
+
+      const res = await fetch(osrmUrl);
+      const data = await res.json();
+
+      if (res.ok && data.code === "Ok" && data.routes && data.routes.length) {
+        lineCoords = data.routes[0].geometry.coordinates.map(p => [p[1], p[0]]);
+        const roadKm = (data.routes[0].distance / 1000).toFixed(2);
+        if (totalTravelledMeters <= 0) {
+          kmValue = roadKm;
+        }
+      }
+    } catch (e) {
+      // Fallback to recorded travelled points if OSRM is unreachable
     }
+  }
 
-  } catch (error) {
+  if (!lineCoords && driverCoords) {
+    lineCoords = [driverCoords, destination];
+  }
 
-    document.getElementById("status").textContent =
-      "Error: " + error.message;
+  if (lineCoords) {
+    if (!routeLine) {
+      routeLine = L.polyline(lineCoords, {
+        color: "#1976D2",
+        weight: 5,
+        opacity: 0.95
+      }).addTo(map);
+    } else {
+      routeLine.setLatLngs(lineCoords);
+    }
+    map.fitBounds(routeLine.getBounds(), { padding: [40, 40] });
+  }
 
+  latestComputedKm = kmValue;
+  document.getElementById("status").textContent =
+    "Delivered! Total Distance Travelled: " + latestComputedKm + " km";
+
+  if (!hasAutoSavedFinalKm) {
+    hasAutoSavedFinalKm = true;
+    saveDistanceToGoogleSheet(latestComputedKm);
   }
 }
 
 // ===================================
-// 7. DYNAMIC ROUTE FROM DRIVER -> DESTINATION
+// 6. UPDATE DRIVER GPS -> DESTINATION FLOW
 // ===================================
-
-async function recalculateDriverToDestination(lat, lng, force = false) {
-  if (!destination || !routeLine) return;
-
-  const actualPosition = [Number(lat), Number(lng)];
-
+async function updateDriverGps(lat, lng, markDelivered = false) {
+  const pt = [Number(lat), Number(lng)];
   if (
-    !Number.isFinite(actualPosition[0]) ||
-    !Number.isFinite(actualPosition[1]) ||
-    Math.abs(actualPosition[0]) > 90 ||
-    Math.abs(actualPosition[1]) > 180
+    !Number.isFinite(pt[0]) ||
+    !Number.isFinite(pt[1]) ||
+    Math.abs(pt[0]) > 90 ||
+    Math.abs(pt[1]) > 180
   ) return;
 
-  vehicleCoords = actualPosition;
-
-  if (truckMarker) {
-    truckMarker.setLatLng(actualPosition);
+  if (driverCoords && travelledPoints.length > 0) {
+    const prev = travelledPoints[travelledPoints.length - 1];
+    const stepMeters = distanceBetween(prev, pt);
+    if (stepMeters >= 5) {
+      totalTravelledMeters += stepMeters;
+      travelledPoints.push(pt);
+    }
+  } else {
+    travelledPoints.push(pt);
   }
 
-  const directMeters = distanceBetween(actualPosition, destination);
-  if (directMeters <= 50) {
-    routeLine.setLatLngs([actualPosition, destination]);
-    syncRouteLayers();
-    latestComputedKm = "0.00";
+  driverCoords = pt;
+  initMarkers();
+
+  const who = driverParam ? `${driverParam}: ` : "";
+  document.getElementById("gpsStatus").textContent =
+    `Driver GPS (${who}${pt[0].toFixed(5)}, ${pt[1].toFixed(5)})`;
+  document.getElementById("gpsStatus").style.color = "#188038";
+
+  if (!destination) {
     document.getElementById("status").textContent =
-      "Arrived at Destination (0.00 km)";
+      "Tracking Driver GPS (No destination set yet)";
     return;
   }
 
-  const now = Date.now();
+  const distToDestMeters = distanceBetween(pt, destination);
+  const distToDestKm = (distToDestMeters / 1000).toFixed(2);
 
-  if (!force) {
-    if (now - lastRerouteTime < 5000) return;
-    if (lastRerouteOrigin && distanceBetween(lastRerouteOrigin, actualPosition) < 20) {
-      return;
+  if (markDelivered || distToDestMeters <= ARRIVAL_THRESHOLD_METERS) {
+    isDeliveryCompleted = true;
+    await showCompletedRouteAndTotalKm();
+  } else {
+    // Before delivery: keep routeLine hidden, focus on Driver GPS -> Destination
+    if (routeLine && map.hasLayer(routeLine)) {
+      map.removeLayer(routeLine);
+      routeLine = null;
     }
-  }
-
-  if (isRerouting) return;
-  isRerouting = true;
-  lastRerouteTime = now;
-  lastRerouteOrigin = actualPosition;
-
-  try {
-    const url =
-      "https://router.project-osrm.org/route/v1/driving/" +
-      actualPosition[1] + "," + actualPosition[0] + ";" +
-      destination[1] + "," + destination[0] +
-      "?overview=full&geometries=geojson";
-
-    const response = await fetch(url);
-    const data = await response.json();
-
-    if (!response.ok || data.code !== "Ok" || !data.routes || !data.routes.length) {
-      throw new Error(data.message || "Live route unavailable");
-    }
-
-    const updatedRoute = data.routes[0].geometry.coordinates.map(
-      point => [point[1], point[0]]
-    );
-    const updatedDistanceMeters = data.routes[0].distance;
-    const updatedDistanceKm = (updatedDistanceMeters / 1000).toFixed(2);
-
-    latestComputedKm = updatedDistanceKm;
-    routeLine.setLatLngs(updatedRoute);
-    syncRouteLayers();
-
-    const labelPrefix = driverParam ? `${driverParam} to Destination` : "Driver to Destination";
     document.getElementById("status").textContent =
-      labelPrefix + ": " + updatedDistanceKm + " km";
-
-  } catch (err) {
-    console.warn("Driver reroute error:", err.message);
-  } finally {
-    isRerouting = false;
+      "In Transit (Driver to Destination): " + distToDestKm + " km remaining";
   }
 }
 
-window.setVehiclePosition = function(lat, lng) {
-  recalculateDriverToDestination(lat, lng, true);
+window.setVehiclePosition = function(lat, lng, markDelivered = false) {
+  updateDriverGps(lat, lng, markDelivered);
+};
+
+window.completeDelivery = function() {
+  isDeliveryCompleted = true;
+  showCompletedRouteAndTotalKm();
 };
 
 // ===================================
-// 8. DRIVER LOCATION VIA TRACCAR / URL PARAM
+// 7. POLL TRACCAR FEED (OPTIONAL)
 // ===================================
-
-async function pollTraccarDriverLocation() {
-  const gpsStatusEl = document.getElementById("gpsStatus");
-
-  if (vehicleCoords) {
-    const who = driverParam ? `${driverParam} ` : "";
-    gpsStatusEl.textContent =
-      `Driver GPS (${who}from URL): ${vehicleCoords[0].toFixed(5)}, ${vehicleCoords[1].toFixed(5)}`;
-    gpsStatusEl.style.color = "#188038";
-  }
-
-  if (!TRACCAR_FEED_URL || (!driverParam && !deviceIdParam)) {
-    if (!vehicleCoords) {
-      gpsStatusEl.textContent = "Driver GPS: Add &v=lat,lng or connect Traccar feed.";
-      gpsStatusEl.style.color = "#555";
-    }
-    return;
-  }
+async function pollTraccar() {
+  if (!TRACCAR_FEED_URL || (!driverParam && !deviceIdParam)) return;
 
   try {
     const query = new URLSearchParams();
@@ -455,62 +366,62 @@ async function pollTraccarDriverLocation() {
 
     const sep = TRACCAR_FEED_URL.includes("?") ? "&" : "?";
     const res = await fetch(`${TRACCAR_FEED_URL}${sep}${query.toString()}`);
-    if (!res.ok) throw new Error("Traccar feed HTTP " + res.status);
+    if (!res.ok) return;
 
-    const payload = await res.json();
-    const lat = Number(payload.lat ?? payload.latitude);
-    const lng = Number(payload.lng ?? payload.lon ?? payload.longitude);
-    const name = payload.name || payload.deviceName || driverParam || "Driver";
+    const data = await res.json();
+    const lat = Number(data.lat ?? data.latitude);
+    const lng = Number(data.lng ?? data.lon ?? data.longitude);
+    const delivered = Boolean(data.delivered);
 
     if (Number.isFinite(lat) && Number.isFinite(lng)) {
-      gpsStatusEl.textContent =
-        `Traccar Live (${name}): ${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-      gpsStatusEl.style.color = "#188038";
-      await recalculateDriverToDestination(lat, lng, false);
+      await updateDriverGps(lat, lng, delivered);
     }
   } catch (err) {
-    if (!vehicleCoords) {
-      gpsStatusEl.textContent = "Traccar sync unavailable: " + err.message;
-      gpsStatusEl.style.color = "#d93025";
-    }
+    console.warn("Traccar poll error:", err.message);
   }
 }
 
 // ===================================
-// 9. RESET ROUTE
+// 8. RESET
 // ===================================
-
 window.resetRoute = function() {
+  travelledPoints = driverCoords ? [driverCoords] : [];
+  totalTravelledMeters = 0;
+  latestComputedKm = null;
+  isDeliveryCompleted = false;
+  hasAutoSavedFinalKm = false;
 
-  if (!routeCoordinates.length) return;
-
-  routeLine.setLatLngs(routeCoordinates);
-
-  truckMarker.setLatLng(vehicleCoords || origin);
-
-  syncRouteLayers();
-
-  map.fitBounds(plannedRouteLine.getBounds(), {
-    padding: [40, 40]
-  });
-
-  latestComputedKm = (totalDistance / 1000).toFixed(2);
-  document.getElementById("status").textContent =
-    "Route (Loading to Delivery): " + latestComputedKm + " km";
-
-  if (vehicleCoords) {
-    recalculateDriverToDestination(vehicleCoords[0], vehicleCoords[1], true);
+  if (routeLine && map.hasLayer(routeLine)) {
+    map.removeLayer(routeLine);
+    routeLine = null;
   }
 
+  document.getElementById("sheetStatus").textContent =
+    "Sheet sync: Waiting for delivery completion...";
+  document.getElementById("sheetStatus").style.color = "#555";
+
+  if (driverCoords) {
+    updateDriverGps(driverCoords[0], driverCoords[1], false);
+  } else {
+    document.getElementById("status").textContent =
+      "Waiting for driver GPS & destination...";
+  }
 };
 
 // ===================================
-// 10. START
+// 9. START
 // ===================================
+initMarkers();
+if (driverCoords) {
+  updateDriverGps(driverCoords[0], driverCoords[1], isDeliveryCompleted);
+} else if (destination) {
+  map.setView(destination, 13);
+  document.getElementById("status").textContent =
+    "Destination ready. Waiting for driver GPS...";
+}
 
-loadRoute();
-pollTraccarDriverLocation();
-setInterval(pollTraccarDriverLocation, TRACCAR_POLL_MS);
+pollTraccar();
+setInterval(pollTraccar, TRACCAR_POLL_MS);
 
 </script>
 
