@@ -24,7 +24,7 @@ html, body, #map {
   background: white;
   padding: 14px;
   border-radius: 9px;
-  width: 265px;
+  width: 270px;
   box-shadow: 0 2px 10px rgba(0,0,0,0.2);
 }
 
@@ -120,7 +120,7 @@ button {
   <b>Fleet Route Tracker</b>
   <div id="status">Loading route...</div>
   <div id="gpsStatus">Monitor mode (PC/Laptop GPS disabled)</div>
-  <div id="coordsInfo">Driver GPS: waiting for ?v= or live feed</div>
+  <div id="coordsInfo">Driver GPS: waiting for live feed...</div>
   <button onclick="resetRoute()" id="resetBtn">
     Reset
   </button>
@@ -133,8 +133,11 @@ button {
 <script>
 
 // ===================================
-// 1. GET URL PARAMETERS (o, d, v)
+// 1. CONFIG & URL PARAMETERS
 // ===================================
+
+const APPS_SCRIPT_WEB_APP_URL =
+  "https://script.google.com/macros/s/AKfycbxItUTCLYmExaf_63cwK6mH6CDkx4iqDdbtqw2ROHW2ccA-maTFyCjZXnHOFT2Fvc8MMA/exec";
 
 const params = new URLSearchParams(window.location.search);
 
@@ -156,7 +159,8 @@ function getCoordinate(value) {
 
 const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
-let driverCoords = getCoordinate(params.get("v"));
+const trackerId = (params.get("tid") || params.get("id") || params.get("driver") || "").trim();
+let driverCoords = getCoordinate(params.get("v") || params.get("gps"));
 
 // ===================================
 // 2. CUSTOM ICONS
@@ -253,7 +257,7 @@ function updateDriverMarker(lat, lng, label = "Driver GPS Location") {
     "Driver GPS: " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6);
 
   document.getElementById("gpsStatus").textContent =
-    "Driver GPS active (viewer PC/laptop ignored)";
+    "Live driver feed active (PC/laptop GPS ignored)";
   document.getElementById("gpsStatus").style.color = "#188038";
 
   syncRouteLayers();
@@ -420,15 +424,51 @@ async function recalculateRouteToDestination(lat, lng, force = false) {
   }
 }
 
-// Tawagon kini gikan sa Apps Script / Google Sheet / AppSheet para i-update ang location sa driver
-window.setVehiclePosition = function(lat, lng) {
-  driverCoords = [Number(lat), Number(lng)];
-  updateDriverMarker(driverCoords[0], driverCoords[1], "Driver GPS Location");
-  recalculateRouteToDestination(driverCoords[0], driverCoords[1], true);
+window.setVehiclePosition = function(lat, lng, label = "Driver GPS Location") {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return;
+
+  driverCoords = [nLat, nLng];
+  updateDriverMarker(nLat, nLng, label);
+
+  if (!hasFittedInitialView) {
+    fitMapToActivePoints(driverCoords);
+    hasFittedInitialView = true;
+  }
+
+  recalculateRouteToDestination(nLat, nLng, false);
 };
 
 // ===================================
-// 8. RESET VIEW
+// 8. POLL APPS SCRIPT FOR DRIVER GPS
+// ===================================
+
+async function pollDriverFromAppsScript() {
+  if (!APPS_SCRIPT_WEB_APP_URL || !trackerId) return;
+
+  try {
+    const sep = APPS_SCRIPT_WEB_APP_URL.includes("?") ? "&" : "?";
+    const url =
+      APPS_SCRIPT_WEB_APP_URL +
+      sep +
+      "id=" + encodeURIComponent(trackerId) +
+      "&t=" + Date.now();
+
+    const response = await fetch(url, { cache: "no-store" });
+    const data = await response.json();
+
+    if (data && data.ok && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
+      const label = data.driver ? ("Driver: " + data.driver) : ("ID: " + trackerId);
+      window.setVehiclePosition(Number(data.lat), Number(data.lng), label);
+    }
+  } catch (err) {
+    console.warn("Apps Script poll error:", err.message);
+  }
+}
+
+// ===================================
+// 9. RESET VIEW
 // ===================================
 
 window.resetRoute = function() {
@@ -448,10 +488,12 @@ window.resetRoute = function() {
 };
 
 // ===================================
-// 9. START
+// 10. START
 // ===================================
 
 loadRoute();
+pollDriverFromAppsScript();
+setInterval(pollDriverFromAppsScript, 5000);
 
 </script>
 
