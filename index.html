@@ -47,6 +47,45 @@
     display: inline-block;
     margin-right: 6px;
   }
+
+  /* Custom Pin Styles */
+  .pin-marker {
+    width: 28px;
+    height: 28px;
+    border-radius: 50% 50% 50% 0;
+    transform: rotate(-45deg);
+    border: 3px solid #ffffff;
+    box-shadow: 0 4px 8px rgba(0, 0, 0, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .pin-marker span {
+    transform: rotate(45deg);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: bold;
+  }
+  .pin-blue {
+    background: linear-gradient(135deg, #2196F3, #0D47A1);
+  }
+  .pin-red {
+    background: linear-gradient(135deg, #FF5252, #B71C1C);
+  }
+
+  /* 3D-Style Vehicle Marker */
+  .car-3d-wrapper {
+    width: 44px;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    filter: drop-shadow(0px 6px 5px rgba(0, 0, 0, 0.45));
+    transition: transform 0.25s ease;
+  }
+  .car-3d-wrapper:hover {
+    transform: scale(1.12);
+  }
 </style>
 </head>
 <body>
@@ -56,9 +95,10 @@
   <div id="status">Loading trip details...</div>
   <div id="fleetCount">Active Drivers: 0</div>
   <div class="legend">
+    <div><span class="dot" style="background:#1976D2;"></span> Loading Point (Blue Pin)</div>
+    <div><span class="dot" style="background:#D32F2F;"></span> Delivery Point (Red Pin)</div>
     <div><span class="dot" style="background:#2E7D32;"></span> Traced Driver Pathway (Arrived Only)</div>
-    <div><span class="dot" style="background:#D32F2F;"></span> Live Driver GPS</div>
-    <div><span class="dot" style="background:#1976D2;"></span> Loading / Delivery Points</div>
+    <div><span class="dot" style="background:#FF8F00;"></span> Live Driver (3D Car)</div>
   </div>
 </div>
 
@@ -69,10 +109,7 @@
 // ==========================================
 // 1. GOOGLE SHEET PUBLISHED CSV LINKS
 // ==========================================
-// Tab 1: Live_Drivers (Columns: Driver, Lat, Lng, Status, Updated)
 const FLEET_CSV_URL = "YOUR_LIVE_DRIVERS_CSV_URL";
-
-// Tab 2: GPS_Logs (Columns: Timestamp, Driver, Trip_ID, Lat, Lng)
 const GPS_LOGS_CSV_URL = "YOUR_GPS_LOGS_CSV_URL";
 
 // ==========================================
@@ -105,18 +142,60 @@ L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
   attribution: "&copy; OpenStreetMap contributors"
 }).addTo(map);
 
-const truckIcon = L.divIcon({
-  className: "custom-truck-icon",
-  html: `<div style="background:#D32F2F; color:white; border:2px solid white; border-radius:50%; width:26px; height:26px; display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:bold; box-shadow:0 2px 5px rgba(0,0,0,0.4);">🚚</div>`,
-  iconSize: [26, 26],
-  iconAnchor: [13, 13]
+// Blue Pin para sa Loading Point
+const loadingPinIcon = L.divIcon({
+  className: "",
+  html: `<div class="pin-marker pin-blue"><span>L</span></div>`,
+  iconSize: [28, 28],
+  iconAnchor: [14, 28],
+  popupAnchor: [0, -26]
+});
+
+// Red Pin para sa Delivery Point
+const deliveryPinIcon = L.divIcon({
+  className: "",
+  html: `<div class="pin-marker pin-red"><span>D</span></div>`,
+  iconSize: [28, 28],
+  iconAnchor: [14, 28],
+  popupAnchor: [0, -26]
+});
+
+// 3D-Style Top-Angled Car SVG Icon para sa Live GPS
+const car3DIcon = L.divIcon({
+  className: "",
+  html: `
+    <div class="car-3d-wrapper">
+      <svg width="42" height="42" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+        <!-- Ground Shadow -->
+        <ellipse cx="32" cy="52" rx="22" ry="7" fill="rgba(0,0,0,0.28)"/>
+        <!-- 3D Lower Body / Side Depth -->
+        <path d="M12 34 L16 24 C17 21 20 19 23 19 L41 19 C44 19 47 21 48 24 L52 34 L52 44 C52 46 50 47 48 47 L16 47 C14 47 12 46 12 44 Z" fill="#B26A00"/>
+        <!-- Main Car Body -->
+        <path d="M12 32 L16 22 C17 19 20 17 23 17 L41 17 C44 17 47 19 48 22 L52 32 L52 41 C52 43 50 44 48 44 L16 44 C14 44 12 43 12 41 Z" fill="#FFA000" stroke="#FFF8E1" stroke-width="1.5"/>
+        <!-- Cabin / Roof Highlight -->
+        <path d="M19 23 L22 14 C23 12 25 11 27 11 L37 11 C39 11 41 12 42 14 L45 23 Z" fill="#FFE082" stroke="#D84315" stroke-width="1.2"/>
+        <!-- Windshield -->
+        <path d="M21 22 L23 15 C24 14 25 13 27 13 L37 13 C39 13 40 14 41 15 L43 22 Z" fill="#263238"/>
+        <!-- Headlights -->
+        <rect x="15" y="36" width="7" height="4" rx="1.5" fill="#FFFDE7"/>
+        <rect x="42" y="36" width="7" height="4" rx="1.5" fill="#FFFDE7"/>
+        <!-- Front Grille -->
+        <rect x="25" y="36" width="14" height="4" rx="1" fill="#37474F"/>
+        <!-- Wheels with 3D Rim -->
+        <rect x="14" y="43" width="9" height="7" rx="2" fill="#212121"/>
+        <rect x="41" y="43" width="9" height="7" rx="2" fill="#212121"/>
+      </svg>
+    </div>
+  `,
+  iconSize: [44, 44],
+  iconAnchor: [22, 26],
+  popupAnchor: [0, -24]
 });
 
 let driverMarkers = {};
 let tracedPathwayLine = null;
 let initialZoomDone = false;
 
-// Helper para mo-parse og CSV rows
 function parseCSV(text) {
   const lines = text.trim().split(/\r?\n/);
   if (lines.length <= 1) return [];
@@ -126,7 +205,6 @@ function parseCSV(text) {
   });
 }
 
-// Helper para i-calculate ang tinuod nga gilay-on (km) sa giagian
 function calculateActualKm(coords) {
   let meters = 0;
   for (let i = 1; i < coords.length; i++) {
@@ -136,18 +214,22 @@ function calculateActualKm(coords) {
 }
 
 // ==========================================
-// 4. SETUP LOADING & DELIVERY PINS + PATHWAY
+// 4. SETUP LOADING (BLUE) & DELIVERY (RED) PINS + PATHWAY
 // ==========================================
 async function initTripView() {
   const tripBounds = [];
 
   if (origin) {
-    L.marker(origin).addTo(map).bindPopup("<b>Loading Point</b>");
+    L.marker(origin, { icon: loadingPinIcon })
+      .addTo(map)
+      .bindPopup("<b>Loading Point</b>");
     tripBounds.push(origin);
   }
 
   if (destination) {
-    L.marker(destination).addTo(map).bindPopup("<b>Delivery Point</b>");
+    L.marker(destination, { icon: deliveryPinIcon })
+      .addTo(map)
+      .bindPopup("<b>Delivery Point</b>");
     tripBounds.push(destination);
   }
 
@@ -156,7 +238,7 @@ async function initTripView() {
     return;
   }
 
-  // KUNG NAGBIYAHE PA: Walay pathway nga ipakita, markers lang sa Loading/Delivery ug Live GPS
+  // Habang nagbiyahe pa: Walay pathway nga ipakita, pins + live 3D car lang
   if (!isArrived) {
     document.getElementById("status").innerHTML = `
       <b>Status:</b> En Route (In Transit)<br>
@@ -170,11 +252,10 @@ async function initTripView() {
     return;
   }
 
-  // KUNG ARRIVED NA SA DESTINATION: I-trace ang eksaktong dalan nga giagian sa driver
+  // Kapag Arrived na sa destination: I-trace ang aktwal nga pathway gikan sa GPS_Logs
   document.getElementById("status").innerHTML = "<b>Status:</b> Arrived<br>Tracing actual pathway...";
 
   if (!GPS_LOGS_CSV_URL || GPS_LOGS_CSV_URL.includes("YOUR_GPS_LOGS")) {
-    // Fallback kon wala pa ma-link ang GPS_Logs CSV
     document.getElementById("status").innerHTML = `
       <b>Status:</b> Arrived at Destination<br>
       <i>Connect GPS_LOGS_CSV_URL to trace exact road breadcrumb trail.</i>
@@ -191,9 +272,8 @@ async function initTripView() {
     const csvText = await response.text();
     const rows = parseCSV(csvText);
 
-    // Expected GPS_Logs columns: Timestamp, Driver, Trip_ID, Lat, Lng
     const actualTrail = [];
-    if (origin) actualTrail.push(origin); // Magsugod sa Loading Point
+    if (origin) actualTrail.push(origin);
 
     rows.forEach(cols => {
       if (cols.length < 5) return;
@@ -212,11 +292,11 @@ async function initTripView() {
       }
     });
 
-    if (destination) actualTrail.push(destination); // Motapos sa Delivery Point
+    if (destination) actualTrail.push(destination);
 
     if (actualTrail.length >= 2) {
       tracedPathwayLine = L.polyline(actualTrail, {
-        color: "#2E7D32", // Solid Green para sa completed actual route
+        color: "#2E7D32",
         weight: 6,
         opacity: 0.9
       }).addTo(map);
@@ -243,7 +323,7 @@ async function initTripView() {
 }
 
 // ==========================================
-// 5. LOAD ALL DRIVERS LIVE GPS FROM GOOGLE SHEET
+// 5. LOAD ALL DRIVERS LIVE GPS (3D CAR ICON)
 // ==========================================
 async function updateLiveDrivers() {
   if (!FLEET_CSV_URL || FLEET_CSV_URL.includes("YOUR_LIVE_DRIVERS")) return;
@@ -257,7 +337,6 @@ async function updateLiveDrivers() {
     const bounds = [];
 
     rows.forEach(cols => {
-      // Expected CSV columns: Driver, Lat, Lng, Status, Updated
       if (cols.length < 3) return;
 
       const driverName = cols[0];
@@ -272,7 +351,7 @@ async function updateLiveDrivers() {
       bounds.push([lat, lng]);
 
       const popupContent = `
-        <b>Driver/Truck:</b> ${driverName}<br>
+        <b>Driver/Vehicle:</b> ${driverName}<br>
         <b>Status:</b> ${status}<br>
         <b>Last Ping:</b> ${updated}
       `;
@@ -280,13 +359,13 @@ async function updateLiveDrivers() {
       if (driverMarkers[driverName]) {
         driverMarkers[driverName].setLatLng([lat, lng]).setPopupContent(popupContent);
       } else {
-        driverMarkers[driverName] = L.marker([lat, lng], { icon: truckIcon })
+        driverMarkers[driverName] = L.marker([lat, lng], { icon: car3DIcon })
           .addTo(map)
           .bindPopup(popupContent);
       }
     });
 
-    document.getElementById("fleetCount").textContent = `Active Drivers on Map: ${activeCount}`;
+    document.getElementById("fleetCount").textContent = `Active Drivers: ${activeCount}`;
 
     if (!origin && !destination && bounds.length > 0 && !initialZoomDone) {
       map.fitBounds(bounds, { padding: [50, 50] });
@@ -299,7 +378,7 @@ async function updateLiveDrivers() {
 }
 
 // ==========================================
-// 6. RUN & AUTO-REFRESH LIVE DRIVERS
+// 6. RUN & AUTO-REFRESH EVERY 10 SECONDS
 // ==========================================
 initTripView();
 updateLiveDrivers();
@@ -307,16 +386,3 @@ setInterval(updateLiveDrivers, 10000);
 </script>
 </body>
 </html>
-Unsaon Kini Pagpadagan sa AppSheet ug Google Sheets?
-Sa AppSheet (Route Link column formula sa imong Trips table):
-Gamita kini aron maipasa ang Loading Coordinates, Delivery Coordinates, Driver, Trip ID, ug Status ngadto sa imong GitHub map:
-
-Excel
-CONCATENATE(
-  "https://lorresabacus-sys.github.io/Index.html/?",
-  "o=", ENCODEURL(TEXT([Loading Coordinates])),
-  "&d=", ENCODEURL(TEXT([Delivery Coordinates])),
-  "&driver=", ENCODEURL([Driver]),
-  "&trip=", ENCODEURL([Trip ID]),
-  "&status=", ENCODEURL([Status])
-)
