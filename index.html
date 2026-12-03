@@ -58,6 +58,51 @@ button {
 #resetBtn {
   background: #666;
 }
+
+/* Red Pin for Destination Point */
+.red-pin-wrapper {
+  background: transparent;
+  border: none;
+}
+
+.red-pin {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  border-radius: 50% 50% 50% 0;
+  background: #d93025;
+  border: 2.5px solid #ffffff;
+  transform: rotate(-45deg);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.red-pin::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ffffff;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+/* Google Maps-style Live GPS Blue Dot */
+.gmaps-gps-wrapper {
+  background: transparent;
+  border: none;
+}
+
+.gmaps-gps-dot {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #1a73e8;
+  border: 3px solid #ffffff;
+  box-shadow: 0 0 0 4px rgba(26, 115, 232, 0.25), 0 2px 6px rgba(0, 0, 0, 0.35);
+}
 </style>
 </head>
 
@@ -105,7 +150,27 @@ const destination = getCoordinate(params.get("d"));
 const vehicleStart = getCoordinate(params.get("v"));
 
 // ===================================
-// 2. INITIALIZE FREE OPENSTREETMAP
+// 2. CUSTOM ICONS (RED DESTINATION & GOOGLE MAPS BLUE GPS)
+// ===================================
+
+const redDestinationIcon = L.divIcon({
+  className: "red-pin-wrapper",
+  html: '<div class="red-pin"></div>',
+  iconSize: [26, 26],
+  iconAnchor: [13, 26],
+  popupAnchor: [0, -24]
+});
+
+const googleMapsBlueGpsIcon = L.divIcon({
+  className: "gmaps-gps-wrapper",
+  html: '<div class="gmaps-gps-dot"></div>',
+  iconSize: [18, 18],
+  iconAnchor: [9, 9],
+  popupAnchor: [0, -10]
+});
+
+// ===================================
+// 3. INITIALIZE FREE OPENSTREETMAP
 // ===================================
 
 const map = L.map("map").setView([10.3157, 123.8854], 12);
@@ -119,7 +184,7 @@ L.tileLayer(
 ).addTo(map);
 
 // ===================================
-// 3. ROUTE & GPS VARIABLES
+// 4. ROUTE & GPS VARIABLES
 // ===================================
 
 let routeCoordinates = [];
@@ -139,7 +204,7 @@ let lastRerouteOrigin = null;
 let isRerouting = false;
 
 // ===================================
-// 4. DISTANCE CALCULATION
+// 5. DISTANCE CALCULATION
 // ===================================
 
 function distanceBetween(a, b) {
@@ -156,16 +221,19 @@ function syncRouteLayers() {
   if (routeLine && map.hasLayer(routeLine)) {
     routeLine.bringToFront();
   }
+  if (deliveryMarker && map.hasLayer(deliveryMarker)) {
+    deliveryMarker.setZIndexOffset(400);
+  }
   if (truckMarker && map.hasLayer(truckMarker)) {
     truckMarker.setZIndexOffset(500);
   }
   if (myLocationMarker && map.hasLayer(myLocationMarker)) {
-    myLocationMarker.bringToFront();
+    myLocationMarker.setZIndexOffset(800);
   }
 }
 
 // ===================================
-// 5. LOAD FREE OSRM ROUTE (INITIAL PLANNED ROUTE)
+// 6. LOAD FREE OSRM ROUTE (INITIAL PLANNED ROUTE)
 // ===================================
 
 async function loadRoute() {
@@ -201,7 +269,6 @@ async function loadRoute() {
 
     totalDistance = data.routes[0].distance;
 
-    // Wider dark-gray dashed line so it stays visible alongside the blue line
     plannedRouteLine = L.polyline(routeCoordinates, {
       color: "#4a4a4a",
       weight: 9,
@@ -209,7 +276,6 @@ async function loadRoute() {
       dashArray: "10, 8"
     }).addTo(map);
 
-    // Solid blue line for active route to destination
     routeLine = L.polyline(routeCoordinates, {
       color: "#1976D2",
       weight: 5,
@@ -220,9 +286,10 @@ async function loadRoute() {
       .addTo(map)
       .bindPopup("Loading Point");
 
-    deliveryMarker = L.marker(destination)
+    // Red Pin for Destination Point
+    deliveryMarker = L.marker(destination, { icon: redDestinationIcon })
       .addTo(map)
-      .bindPopup("Delivery Point");
+      .bindPopup("Delivery Point (Destination)");
 
     truckMarker = L.marker(vehicleStart || origin)
       .addTo(map)
@@ -253,7 +320,7 @@ async function loadRoute() {
 }
 
 // ===================================
-// 6. DYNAMIC ROUTE FROM DRIVER GPS -> DESTINATION
+// 7. DYNAMIC ROUTE FROM DRIVER GPS -> DESTINATION
 // ===================================
 
 async function recalculateDriverToDestination(lat, lng, force = false) {
@@ -272,7 +339,6 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
     truckMarker.setLatLng(actualPosition);
   }
 
-  // Check if driver is already within 50m of destination
   const directMeters = distanceBetween(actualPosition, destination);
   if (directMeters <= 50) {
     routeLine.setLatLngs([actualPosition, destination]);
@@ -284,7 +350,6 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
 
   const now = Date.now();
 
-  // Throttle API requests: at least 5 seconds interval and 20m movement
   if (!force) {
     if (now - lastRerouteTime < 5000) return;
     if (lastRerouteOrigin && distanceBetween(lastRerouteOrigin, actualPosition) < 20) {
@@ -335,7 +400,7 @@ window.setVehiclePosition = function(lat, lng) {
 };
 
 // ===================================
-// 7. LIVE DEVICE GPS TRACKING (BLUE PIN)
+// 8. LIVE DEVICE GPS TRACKING (GOOGLE MAPS BLUE PIN)
 // ===================================
 
 function startLiveLocationTracking() {
@@ -360,20 +425,15 @@ function startLiveLocationTracking() {
           radius: accuracy,
           color: "#1a73e8",
           fillColor: "#1a73e8",
-          fillOpacity: 0.12,
+          fillOpacity: 0.14,
           weight: 1
         }).addTo(map);
 
-        myLocationMarker = L.circleMarker([lat, lng], {
-          radius: 9,
-          fillColor: "#1a73e8",
-          color: "#ffffff",
-          weight: 3,
-          opacity: 1,
-          fillOpacity: 1
+        myLocationMarker = L.marker([lat, lng], {
+          icon: googleMapsBlueGpsIcon
         })
           .addTo(map)
-          .bindPopup("My Live Location");
+          .bindPopup("Driver Live GPS Location");
       } else {
         myLocationMarker.setLatLng([lat, lng]);
         accuracyCircle.setLatLng([lat, lng]);
@@ -385,7 +445,6 @@ function startLiveLocationTracking() {
       gpsStatusEl.textContent = "Live GPS active (±" + Math.round(accuracy) + "m)";
       gpsStatusEl.style.color = "#188038";
 
-      // Update route & distance directly from live driver GPS to destination
       if (!vehicleStart && destination) {
         recalculateDriverToDestination(lat, lng, false);
       }
@@ -403,7 +462,7 @@ function startLiveLocationTracking() {
 }
 
 // ===================================
-// 8. RESET ROUTE
+// 9. RESET ROUTE
 // ===================================
 
 window.resetRoute = function() {
@@ -431,7 +490,7 @@ window.resetRoute = function() {
 };
 
 // ===================================
-// 9. START
+// 10. START
 // ===================================
 
 loadRoute();
