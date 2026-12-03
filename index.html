@@ -96,7 +96,7 @@ button {
   transform: translate(-50%, -50%);
 }
 
-/* Google Maps-style Live GPS Blue Dot */
+/* Google Maps-style Live GPS Blue Dot for Driver */
 .gmaps-gps-wrapper {
   background: transparent;
   border: none;
@@ -119,8 +119,8 @@ button {
 <div id="panel">
   <b>Fleet Route Tracker</b>
   <div id="status">Loading route...</div>
-  <div id="gpsStatus">Initializing GPS...</div>
-  <div id="coordsInfo">GPS: waiting...</div>
+  <div id="gpsStatus">Monitor mode (PC/Laptop GPS disabled)</div>
+  <div id="coordsInfo">Driver GPS: waiting for ?v= or live feed</div>
   <button onclick="resetRoute()" id="resetBtn">
     Reset
   </button>
@@ -156,8 +156,7 @@ function getCoordinate(value) {
 
 const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
-let driverCoords = getCoordinate(params.get("v")); // Driver GPS coordinate (e.g. Negros)
-const hasDriverParam = Boolean(driverCoords);
+let driverCoords = getCoordinate(params.get("v"));
 
 // ===================================
 // 2. CUSTOM ICONS
@@ -205,9 +204,7 @@ let routeLine = null;
 let loadingMarker = null;
 let deliveryMarker = null;
 let driverMarker = null;
-let accuracyCircle = null;
 
-let latestDeviceGps = null;
 let lastRerouteTime = 0;
 let lastRerouteOrigin = null;
 let isRerouting = false;
@@ -239,7 +236,7 @@ function syncRouteLayers() {
   }
 }
 
-function updateDriverMarker(lat, lng, accuracy = null, label = "Driver GPS Location") {
+function updateDriverMarker(lat, lng, label = "Driver GPS Location") {
   const pos = [Number(lat), Number(lng)];
   if (!Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) return;
 
@@ -252,27 +249,12 @@ function updateDriverMarker(lat, lng, accuracy = null, label = "Driver GPS Locat
     driverMarker.setPopupContent(label);
   }
 
-  if (typeof accuracy === "number" && Number.isFinite(accuracy) && accuracy > 0) {
-    if (!accuracyCircle) {
-      accuracyCircle = L.circle(pos, {
-        radius: accuracy,
-        color: "#1a73e8",
-        fillColor: "#1a73e8",
-        fillOpacity: 0.14,
-        weight: 1
-      }).addTo(map);
-    } else {
-      accuracyCircle.setLatLng(pos);
-      accuracyCircle.setRadius(accuracy);
-    }
-  } else if (accuracyCircle && map.hasLayer(accuracyCircle)) {
-    map.removeLayer(accuracyCircle);
-    accuracyCircle = null;
-  }
-
   document.getElementById("coordsInfo").textContent =
-    (hasDriverParam ? "Driver GPS (?v): " : "Device GPS: ") +
-    pos[0].toFixed(6) + ", " + pos[1].toFixed(6);
+    "Driver GPS: " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6);
+
+  document.getElementById("gpsStatus").textContent =
+    "Driver GPS active (viewer PC/laptop ignored)";
+  document.getElementById("gpsStatus").style.color = "#188038";
 
   syncRouteLayers();
 }
@@ -287,6 +269,8 @@ function fitMapToActivePoints(activePos) {
     map.fitBounds(L.latLngBounds(boundsPoints), { padding: [45, 45] });
   } else if (activePos) {
     map.setView(activePos, 15);
+  } else if (plannedRouteLine) {
+    map.fitBounds(plannedRouteLine.getBounds(), { padding: [45, 45] });
   }
 }
 
@@ -350,14 +334,12 @@ async function loadRoute() {
       "Planned Route: " + (totalDistance / 1000).toFixed(2) + " km";
 
     if (driverCoords) {
-      updateDriverMarker(driverCoords[0], driverCoords[1], null, "Driver GPS Location");
+      updateDriverMarker(driverCoords[0], driverCoords[1], "Driver GPS Location");
       if (!hasFittedInitialView) {
         fitMapToActivePoints(driverCoords);
         hasFittedInitialView = true;
       }
       await recalculateRouteToDestination(driverCoords[0], driverCoords[1], true);
-    } else if (latestDeviceGps) {
-      await recalculateRouteToDestination(latestDeviceGps[0], latestDeviceGps[1], true);
     } else if (!hasFittedInitialView) {
       map.fitBounds(plannedRouteLine.getBounds(), { padding: [45, 45] });
       hasFittedInitialView = true;
@@ -370,7 +352,7 @@ async function loadRoute() {
 }
 
 // ===================================
-// 7. DYNAMIC ROUTE: DRIVER/ACTIVE GPS -> DESTINATION
+// 7. DYNAMIC ROUTE: DRIVER GPS -> DESTINATION
 // ===================================
 
 async function recalculateRouteToDestination(lat, lng, force = false) {
@@ -429,8 +411,7 @@ async function recalculateRouteToDestination(lat, lng, force = false) {
     syncRouteLayers();
 
     document.getElementById("status").textContent =
-      (hasDriverParam ? "Driver to Destination: " : "GPS to Destination: ") +
-      updatedDistanceKm + " km";
+      "Driver to Destination: " + updatedDistanceKm + " km";
 
   } catch (err) {
     console.warn("Live reroute error:", err.message);
@@ -439,69 +420,15 @@ async function recalculateRouteToDestination(lat, lng, force = false) {
   }
 }
 
-// Pwede tawagon sa Apps Script / AppSheet / Traccar integration para i-update ang driver position
+// Tawagon kini gikan sa Apps Script / Google Sheet / AppSheet para i-update ang location sa driver
 window.setVehiclePosition = function(lat, lng) {
   driverCoords = [Number(lat), Number(lng)];
-  document.getElementById("gpsStatus").textContent = "Driver GPS updated (live feed)";
-  document.getElementById("gpsStatus").style.color = "#188038";
-  updateDriverMarker(driverCoords[0], driverCoords[1], null, "Driver GPS Location");
+  updateDriverMarker(driverCoords[0], driverCoords[1], "Driver GPS Location");
   recalculateRouteToDestination(driverCoords[0], driverCoords[1], true);
 };
 
 // ===================================
-// 8. DEVICE GPS TRACKING (ONLY WHEN NO ?v= IS PROVIDED)
-// ===================================
-
-function startDeviceGpsTracking() {
-  const gpsStatusEl = document.getElementById("gpsStatus");
-
-  if (hasDriverParam) {
-    gpsStatusEl.textContent = "Using Driver GPS (?v) — viewer PC/phone GPS ignored";
-    gpsStatusEl.style.color = "#188038";
-    return;
-  }
-
-  if (!("geolocation" in navigator)) {
-    gpsStatusEl.textContent = "GPS not supported on this browser.";
-    gpsStatusEl.style.color = "#d93025";
-    return;
-  }
-
-  navigator.geolocation.watchPosition(
-    function (pos) {
-      const lat = pos.coords.latitude;
-      const lng = pos.coords.longitude;
-      const accuracy = pos.coords.accuracy;
-
-      latestDeviceGps = [lat, lng];
-      updateDriverMarker(lat, lng, accuracy, "Current Device GPS Location");
-
-      if (!hasFittedInitialView) {
-        fitMapToActivePoints(latestDeviceGps);
-        hasFittedInitialView = true;
-      }
-
-      gpsStatusEl.textContent = "Device GPS active (±" + Math.round(accuracy) + "m)";
-      gpsStatusEl.style.color = "#188038";
-
-      if (destination) {
-        recalculateRouteToDestination(lat, lng, false);
-      }
-    },
-    function (err) {
-      gpsStatusEl.textContent = "GPS off/denied: " + err.message;
-      gpsStatusEl.style.color = "#d93025";
-    },
-    {
-      enableHighAccuracy: true,
-      maximumAge: 1000,
-      timeout: 15000
-    }
-  );
-}
-
-// ===================================
-// 9. RESET VIEW
+// 8. RESET VIEW
 // ===================================
 
 window.resetRoute = function() {
@@ -510,23 +437,21 @@ window.resetRoute = function() {
   routeLine.setLatLngs(routeCoordinates);
   syncRouteLayers();
 
-  const active = driverCoords || latestDeviceGps;
-  fitMapToActivePoints(active);
+  fitMapToActivePoints(driverCoords);
 
   document.getElementById("status").textContent =
     "Planned Route: " + (totalDistance / 1000).toFixed(2) + " km";
 
-  if (active) {
-    recalculateRouteToDestination(active[0], active[1], true);
+  if (driverCoords) {
+    recalculateRouteToDestination(driverCoords[0], driverCoords[1], true);
   }
 };
 
 // ===================================
-// 10. START
+// 9. START
 // ===================================
 
 loadRoute();
-startDeviceGpsTracking();
 
 </script>
 
