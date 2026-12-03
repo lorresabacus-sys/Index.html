@@ -3,451 +3,219 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Fleet Route Tracker</title>
- 
-<link rel="stylesheet"
+<title>Multi-Driver Fleet & Route Map</title>
 
-href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
- 
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+
 <style>
-
-html, body, #map {
-
-  height: 100%;
-
-  width: 100%;
-
-  margin: 0;
-
-  font-family: Arial, sans-serif;
-
-}
- 
-#panel {
-
-  position: absolute;
-
-  top: 12px;
-
-  left: 12px;
-
-  z-index: 1000;
-
-  background: white;
-
-  padding: 14px;
-
-  border-radius: 9px;
-
-  width: 230px;
-
-  box-shadow: 0 2px 10px #999;
-
-}
- 
-#panel b {
-
-  font-size: 17px;
-
-}
- 
-#status {
-
-  margin-top: 10px;
-
-  font-size: 13px;
-
-  color: #333;
-
-}
- 
-button {
-
-  margin-top: 10px;
-
-  padding: 8px 12px;
-
-  border: none;
-
-  border-radius: 5px;
-
-  background: #1976d2;
-
-  color: white;
-
-  cursor: pointer;
-
-}
- 
-#resetBtn {
-
-  background: #666;
-
-}
+  html, body, #map {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    font-family: Arial, sans-serif;
+  }
+  #panel {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 1000;
+    background: white;
+    padding: 14px;
+    border-radius: 9px;
+    width: 250px;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+  }
+  #panel b {
+    font-size: 16px;
+  }
+  #status, #fleetCount {
+    margin-top: 8px;
+    font-size: 13px;
+    color: #333;
+  }
+  .legend {
+    margin-top: 10px;
+    font-size: 12px;
+    border-top: 1px solid #eee;
+    padding-top: 8px;
+  }
+  .dot {
+    height: 10px;
+    width: 10px;
+    border-radius: 50%;
+    display: inline-block;
+    margin-right: 5px;
+  }
 </style>
 </head>
- 
 <body>
- 
+
 <div id="panel">
-<b>Fleet Route Tracker</b>
-<div id="status">Loading route...</div>
-<button onclick="resetRoute()" id="resetBtn">
-
-    Reset
-</button>
+  <b>Fleet Live & Route Map</b>
+  <div id="status">Loading route...</div>
+  <div id="fleetCount">Active Drivers: 0</div>
+  <div class="legend">
+    <div><span class="dot" style="background:#1976D2;"></span> Active Route</div>
+    <div><span class="dot" style="background:#2E7D32;"></span> Arrived / Completed Pathway</div>
+    <div><span class="dot" style="background:#D32F2F;"></span> Live Driver GPS</div>
+  </div>
 </div>
- 
+
 <div id="map"></div>
- 
+
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
- 
 <script>
- 
-// ===================================
+// ==========================================
+// 1. CONFIGURATION & URL PARAMETERS
+// ==========================================
+// I-paste diri ang imong Google Sheet Published CSV URL:
+const FLEET_CSV_URL = "YOUR_PUBLISHED_GOOGLE_SHEET_CSV_URL";
 
-// 1. GET APP SHEET URL PARAMETERS
-
-// ===================================
- 
 const params = new URLSearchParams(window.location.search);
- 
+
 function getCoordinate(value) {
-
   if (!value) return null;
- 
   const parts = value.split(",").map(Number);
- 
-  if (
-
-    parts.length !== 2 ||
-
-    !Number.isFinite(parts[0]) ||
-
-    !Number.isFinite(parts[1]) ||
-
-    Math.abs(parts[0]) > 90 ||
-
-    Math.abs(parts[1]) > 180
-
-  ) return null;
- 
+  if (parts.length !== 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) return null;
   return [parts[0], parts[1]];
-
 }
- 
+
 const origin = getCoordinate(params.get("o"));
-
 const destination = getCoordinate(params.get("d"));
+const tripStatus = (params.get("status") || "active").toLowerCase(); // "arrived" or "active"
 
-const vehicleStart = getCoordinate(params.get("v"));
- 
-// ===================================
+// ==========================================
+// 2. INITIALIZE MAP (Default: Cebu / Central Visayas)
+// ==========================================
+const map = L.map("map").setView([10.3157, 123.8854], 11);
 
-// 2. INITIALIZE FREE OPENSTREETMAP
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: "&copy; OpenStreetMap contributors"
+}).addTo(map);
 
-// ===================================
- 
-const map = L.map("map").setView([10.3157, 123.8854], 12);
- 
-L.tileLayer(
+// Custom Red Icon para sa mga Live Drivers
+const truckIcon = L.divIcon({
+  className: "custom-truck-icon",
+  html: `<div style="background:#D32F2F; color:white; border:2px solid white; border-radius:50%; width:24px; height:24px; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:bold; box-shadow:0 2px 5px rgba(0,0,0,0.4);">🚚</div>`,
+  iconSize: [28, 28],
+  iconAnchor: [14, 14]
+});
 
-  "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+let driverMarkers = {};
 
-  {
-
-    maxZoom: 19,
-
-    attribution: '&copy; OpenStreetMap contributors'
-
-  }
-
-).addTo(map);
- 
-// ===================================
-
-// 3. ROUTE VARIABLES
-
-// ===================================
- 
-let routeCoordinates = [];
-
-let cumulativeDistance = [];
-
-let totalDistance = 0;
- 
-let routeLine = null;
-
-let truckMarker = null;
-
-let loadingMarker = null;
-
-let deliveryMarker = null;
- 
-let currentDistance = 0;
- 
-// ===================================
-
-// 4. DISTANCE CALCULATION
-
-// ===================================
- 
-function distanceBetween(a, b) {
-
-  return map.distance(
-
-    L.latLng(a[0], a[1]),
-
-    L.latLng(b[0], b[1])
-
-  );
-
-}
- 
-// ===================================
-
-// 5. LOAD FREE OSRM ROUTE
-
-// ===================================
- 
+// ==========================================
+// 3. LOAD TRIP PATHWAY (OSRM)
+// ==========================================
 async function loadRoute() {
- 
   if (!origin || !destination) {
-
-    document.getElementById("status").textContent =
-
-      "Error: Missing loading or delivery coordinates. Check URL parameters o and d.";
-
+    document.getElementById("status").textContent = "Showing all live drivers (no specific trip selected).";
     return;
-
   }
- 
+
   try {
- 
-    document.getElementById("status").textContent =
-
-      "Calculating road route...";
- 
-    const url =
-
-      "https://router.project-osrm.org/route/v1/driving/" +
-
-      origin[1] + "," + origin[0] + ";" +
-
-      destination[1] + "," + destination[0] +
-
-      "?overview=full&geometries=geojson";
- 
+    const url = `https://router.project-osrm.org/route/v1/driving/${origin[1]},${origin[0]};${destination[1]},${destination[0]}?overview=full&geometries=geojson`;
     const response = await fetch(url);
-
     const data = await response.json();
- 
-    if (!response.ok || data.code !== "Ok" ||
 
-        !data.routes || !data.routes.length) {
-
-      throw new Error(data.message || "Route unavailable");
-
+    if (!response.ok || data.code !== "Ok" || !data.routes.length) {
+      throw new Error("Route unavailable");
     }
- 
-    routeCoordinates = data.routes[0].geometry.coordinates.map(
 
-      point => [point[1], point[0]]
+    const routeCoords = data.routes[0].geometry.coordinates.map(p => [p[1], p[0]]);
+    const totalKm = (data.routes[0].distance / 1000).toFixed(2);
 
-    );
- 
-    totalDistance = data.routes[0].distance;
- 
-    cumulativeDistance = [0];
- 
-    for (let i = 1; i < routeCoordinates.length; i++) {
+    // Kon arrived na, himuong GREEN ang pathway; kon nagbiyahe pa, BLUE
+    const isArrived = tripStatus === "arrived" || tripStatus === "completed";
+    const lineColor = isArrived ? "#2E7D32" : "#1976D2";
 
-      cumulativeDistance[i] =
-
-        cumulativeDistance[i - 1] +
-
-        distanceBetween(
-
-          routeCoordinates[i - 1],
-
-          routeCoordinates[i]
-
-        );
-
-    }
- 
-    routeLine = L.polyline(routeCoordinates, {
-
-      color: "#1976D2",
-
+    const routeLine = L.polyline(routeCoords, {
+      color: lineColor,
       weight: 6,
-
-      opacity: 0.85
-
+      opacity: 0.85,
+      dashArray: isArrived ? null : "10, 8" // Dashed kon nagbiyahe pa, solid kon naabot na
     }).addTo(map);
- 
-    loadingMarker = L.marker(origin)
 
-      .addTo(map)
+    L.marker(origin).addTo(map).bindPopup("<b>Loading Point</b>");
+    L.marker(destination).addTo(map).bindPopup("<b>Delivery Point</b>");
 
-      .bindPopup("Loading Point");
- 
-    deliveryMarker = L.marker(destination)
+    map.fitBounds(routeLine.getBounds(), { padding: [50, 50] });
 
-      .addTo(map)
+    document.getElementById("status").innerHTML = isArrived
+      ? `<b>Completed Pathway</b> | ${totalKm} km`
+      : `<b>En Route</b> | ${totalKm} km`;
 
-      .bindPopup("Delivery Point");
- 
-    truckMarker = L.marker(vehicleStart || origin)
-
-      .addTo(map)
-
-      .bindPopup("Truck Location");
- 
-    map.fitBounds(routeLine.getBounds(), {
-
-      padding: [40, 40]
-
-    });
- 
-    document.getElementById("status").textContent =
-
-      "Route ready | " +
-
-      (totalDistance / 1000).toFixed(2) + " km";
- 
-    if (vehicleStart) {
-
-      setVehiclePosition(vehicleStart[0], vehicleStart[1]);
-
-    }
- 
-  } catch (error) {
- 
-    document.getElementById("status").textContent =
-
-      "Error: " + error.message;
- 
+  } catch (err) {
+    document.getElementById("status").textContent = "Route error: " + err.message;
   }
-
 }
- 
-// ===================================
 
-// 6. UPDATE LIVE TRUCK POSITION
+// ==========================================
+// 4. LOAD ALL DRIVERS LIVE GPS FROM GOOGLE SHEET
+// ==========================================
+async function updateLiveDrivers() {
+  if (!FLEET_CSV_URL || FLEET_CSV_URL.includes("YOUR_PUBLISHED")) return;
 
-// ===================================
- 
-window.setVehiclePosition = function(lat, lng) {
- 
-  if (!routeCoordinates.length || !truckMarker) return;
- 
-  const actualPosition = [Number(lat), Number(lng)];
- 
-  if (
+  try {
+    // Cache-buster parameter aron makuha gyud ang pinakabag-o nga GPS
+    const response = await fetch(FLEET_CSV_URL + "&t=" + Date.now());
+    const csvText = await response.text();
+    const rows = csvText.trim().split("\n").slice(1); // Tangtangon ang header row
 
-    !Number.isFinite(actualPosition[0]) ||
+    let activeCount = 0;
+    const bounds = [];
 
-    !Number.isFinite(actualPosition[1]) ||
+    rows.forEach(row => {
+      // Expected CSV columns: Driver, Lat, Lng, Status, Updated
+      const cols = row.split(",");
+      if (cols.length < 3) return;
 
-    Math.abs(actualPosition[0]) > 90 ||
+      const driverName = cols[0].trim();
+      const lat = parseFloat(cols[1]);
+      const lng = parseFloat(cols[2]);
+      const status = cols[3] ? cols[3].trim() : "Active";
+      const updated = cols[4] ? cols[4].trim() : "";
 
-    Math.abs(actualPosition[1]) > 180
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
-  ) return;
- 
-  let nearestIndex = 0;
+      activeCount++;
+      bounds.push([lat, lng]);
 
-  let nearestDistance = Infinity;
- 
-  for (let i = 0; i < routeCoordinates.length; i++) {
- 
-    const distance = distanceBetween(
+      const popupContent = `
+        <b>Driver/Truck:</b> ${driverName}<br>
+        <b>Status:</b> ${status}<br>
+        <b>Last Ping:</b> ${updated}
+      `;
 
-      actualPosition,
+      // Kon naa nay marker ang driver, i-move lang; kon wala pa, maghimo og bag-o
+      if (driverMarkers[driverName]) {
+        driverMarkers[driverName].setLatLng([lat, lng]).setPopupContent(popupContent);
+      } else {
+        driverMarkers[driverName] = L.marker([lat, lng], { icon: truckIcon })
+          .addTo(map)
+          .bindPopup(popupContent);
+      }
+    });
 
-      routeCoordinates[i]
+    document.getElementById("fleetCount").textContent = `Active Drivers on Map: ${activeCount}`;
 
-    );
- 
-    if (distance < nearestDistance) {
-
-      nearestDistance = distance;
-
-      nearestIndex = i;
-
+    // Kon walay specific trip URL (o & d), i-zoom ang mapa aron makita tanang drivers
+    if ((!origin || !destination) && bounds.length > 0 && !window.initialZoomDone) {
+      map.fitBounds(bounds, { padding: [50, 50] });
+      window.initialZoomDone = true;
     }
 
+  } catch (error) {
+    console.error("Error fetching live drivers:", error);
   }
- 
-  currentDistance = cumulativeDistance[nearestIndex];
- 
-  // Show actual GPS position
+}
 
-  truckMarker.setLatLng(actualPosition);
- 
-  // Remove the portion of route already travelled
-
-  const remainingRoute = [
-
-    actualPosition,
-
-    ...routeCoordinates.slice(nearestIndex + 1)
-
-  ];
- 
-  routeLine.setLatLngs(remainingRoute);
- 
-  const remainingKm =
-
-    Math.max(0, totalDistance - currentDistance) / 1000;
- 
-  document.getElementById("status").textContent =
-
-    "Remaining: " + remainingKm.toFixed(2) + " km";
- 
-};
- 
-// ===================================
-
-// 7. RESET ROUTE
-
-// ===================================
- 
-window.resetRoute = function() {
- 
-  if (!routeCoordinates.length) return;
- 
-  currentDistance = 0;
- 
-  routeLine.setLatLngs(routeCoordinates);
- 
-  truckMarker.setLatLng(origin);
- 
-  map.fitBounds(routeLine.getBounds(), {
-
-    padding: [40, 40]
-
-  });
- 
-  document.getElementById("status").textContent =
-
-    "Route reset | " +
-
-    (totalDistance / 1000).toFixed(2) + " km";
- 
-};
- 
-// ===================================
-
-// 8. START
-
-// ===================================
- 
+// ==========================================
+// 5. RUN & AUTO-REFRESH EVERY 10 SECONDS
+// ==========================================
 loadRoute();
- 
+updateLiveDrivers();
+setInterval(updateLiveDrivers, 10000); // Mo-update matag 10 segundos
 </script>
- 
 </body>
 </html>
- 
