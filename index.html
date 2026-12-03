@@ -109,8 +109,8 @@
 // ==========================================
 // 1. GOOGLE SHEET PUBLISHED CSV LINKS
 // ==========================================
-const FLEET_CSV_URL = "YOUR_LIVE_DRIVERS_CSV_URL";
-const GPS_LOGS_CSV_URL = "YOUR_GPS_LOGS_CSV_URL";
+const FLEET_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTi0Ma9Z0Z0TSqr2X5MRWC2iujBJOq_f1rwNSb-F76qJ3GET5NxgskDwAwdeohRNJsHP4pe5A3t6ruN/pub?gid=1074384032&single=true&output=csv";
+const GPS_LOGS_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTi0Ma9Z0Z0TSqr2X5MRWC2iujBJOq_f1rwNSb-F76qJ3GET5NxgskDwAwdeohRNJsHP4pe5A3t6ruN/pub?gid=575576837&single=true&output=csv";
 
 // ==========================================
 // 2. URL PARAMETERS FROM APPSHEET
@@ -238,7 +238,7 @@ async function initTripView() {
     return;
   }
 
-  // Habang nagbiyahe pa: Walay pathway nga ipakita, pins + live 3D car lang
+  // Samtang nagbiyahe pa: Walay pathway nga ipakita, pins + live 3D car lang
   if (!isArrived) {
     document.getElementById("status").innerHTML = `
       <b>Status:</b> En Route (In Transit)<br>
@@ -252,23 +252,11 @@ async function initTripView() {
     return;
   }
 
-  // Kapag Arrived na sa destination: I-trace ang aktwal nga pathway gikan sa GPS_Logs
+  // Kon Arrived na sa destination: I-trace ang aktwal nga pathway gikan sa GPS_Logs
   document.getElementById("status").innerHTML = "<b>Status:</b> Arrived<br>Tracing actual pathway...";
 
-  if (!GPS_LOGS_CSV_URL || GPS_LOGS_CSV_URL.includes("YOUR_GPS_LOGS")) {
-    document.getElementById("status").innerHTML = `
-      <b>Status:</b> Arrived at Destination<br>
-      <i>Connect GPS_LOGS_CSV_URL to trace exact road breadcrumb trail.</i>
-    `;
-    if (tripBounds.length > 0 && !initialZoomDone) {
-      map.fitBounds(tripBounds, { padding: [50, 50] });
-      initialZoomDone = true;
-    }
-    return;
-  }
-
   try {
-    const response = await fetch(GPS_LOGS_CSV_URL + (GPS_LOGS_CSV_URL.includes("?") ? "&" : "?") + "t=" + Date.now());
+    const response = await fetch(GPS_LOGS_CSV_URL + "&t=" + Date.now());
     const csvText = await response.text();
     const rows = parseCSV(csvText);
 
@@ -326,10 +314,8 @@ async function initTripView() {
 // 5. LOAD ALL DRIVERS LIVE GPS (3D CAR ICON)
 // ==========================================
 async function updateLiveDrivers() {
-  if (!FLEET_CSV_URL || FLEET_CSV_URL.includes("YOUR_LIVE_DRIVERS")) return;
-
   try {
-    const response = await fetch(FLEET_CSV_URL + (FLEET_CSV_URL.includes("?") ? "&" : "?") + "t=" + Date.now());
+    const response = await fetch(FLEET_CSV_URL + "&t=" + Date.now());
     const csvText = await response.text();
     const rows = parseCSV(csvText);
 
