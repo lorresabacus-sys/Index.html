@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Multi-Driver Fleet & Actual Pathway Map</title>
+<title>Fleet Live & Actual Pathway Map</title>
 
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 
@@ -22,7 +22,7 @@
     background: white;
     padding: 14px;
     border-radius: 9px;
-    width: 265px;
+    width: 270px;
     box-shadow: 0 2px 10px rgba(0,0,0,0.2);
   }
   #panel b {
@@ -32,7 +32,7 @@
     margin-top: 8px;
     font-size: 13px;
     color: #333;
-    line-height: 1.4;
+    line-height: 1.45;
   }
   .legend {
     margin-top: 10px;
@@ -120,8 +120,8 @@
   <div class="legend">
     <div><span class="dot" style="background:#1976D2;"></span> Loading Point (Blue Pin)</div>
     <div><span class="dot" style="background:#D32F2F;"></span> Delivery Point (Red Pin)</div>
-    <div><span class="dot" style="background:#2E7D32;"></span> Traced Driver Pathway (Arrived Only)</div>
     <div><span class="dot" style="background:#2196F3;"></span> Live Driver (Blue GPS Location)</div>
+    <div><span class="dot" style="background:#2E7D32;"></span> Traced Driver Pathway (Arrived Only)</div>
   </div>
 </div>
 
@@ -149,6 +149,7 @@ function getCoordinate(value) {
 
 const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
+const urlGps = getCoordinate(params.get("gps"));
 const selectedDriver = (params.get("driver") || "").trim();
 const selectedTrip = (params.get("trip") || "").trim();
 const tripStatus = (params.get("status") || "en route").toLowerCase().trim();
@@ -165,7 +166,6 @@ L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
   attribution: "&copy; OpenStreetMap contributors"
 }).addTo(map);
 
-// Blue Pin para sa Loading Point
 const loadingPinIcon = L.divIcon({
   className: "",
   html: `<div class="pin-marker pin-blue"><span>L</span></div>`,
@@ -174,7 +174,6 @@ const loadingPinIcon = L.divIcon({
   popupAnchor: [0, -26]
 });
 
-// Red Pin para sa Delivery Point
 const deliveryPinIcon = L.divIcon({
   className: "",
   html: `<div class="pin-marker pin-red"><span>D</span></div>`,
@@ -183,7 +182,6 @@ const deliveryPinIcon = L.divIcon({
   popupAnchor: [0, -26]
 });
 
-// Blue GPS Location Dot Icon para sa Live Driver GPS
 const blueLocationIcon = L.divIcon({
   className: "",
   html: `
@@ -199,7 +197,30 @@ const blueLocationIcon = L.divIcon({
 
 let driverMarkers = {};
 let tracedPathwayLine = null;
+let pathwayRendered = false;
 let initialZoomDone = false;
+const tripBounds = [];
+
+if (origin) {
+  L.marker(origin, { icon: loadingPinIcon })
+    .addTo(map)
+    .bindPopup("<b>Loading Point</b>");
+  tripBounds.push(origin);
+}
+
+if (destination) {
+  L.marker(destination, { icon: deliveryPinIcon })
+    .addTo(map)
+    .bindPopup("<b>Delivery Point</b>");
+  tripBounds.push(destination);
+}
+
+if (urlGps && !isArrived) {
+  driverMarkers["__trip_gps__"] = L.marker(urlGps, { icon: blueLocationIcon })
+    .addTo(map)
+    .bindPopup(`<b>Driver:</b> ${selectedDriver || "Assigned"}<br><b>Status:</b> En Route`);
+  tripBounds.push(urlGps);
+}
 
 function parseCSV(text) {
   const lines = text.trim().split(/\r?\n/);
@@ -210,7 +231,7 @@ function parseCSV(text) {
   });
 }
 
-function calculateActualKm(coords) {
+function calculatePolylineKm(coords) {
   let meters = 0;
   for (let i = 1; i < coords.length; i++) {
     meters += map.distance(L.latLng(coords[i - 1]), L.latLng(coords[i]));
@@ -219,36 +240,70 @@ function calculateActualKm(coords) {
 }
 
 // ==========================================
-// 4. SETUP LOADING (BLUE) & DELIVERY (RED) PINS + PATHWAY
+// 4. ROAD-SNAPPED CONTINUOUS PATHWAY (ARRIVED ONLY)
 // ==========================================
+async function buildContinuousRoadPathway(waypoints) {
+  // I-limit ng gamay ang waypoints para dili mo-exceed sa OSRM URL length pero magpabilin ang tinuod nga dalan
+  let sampled = waypoints;
+  if (waypoints.length > 25) {
+    const step = (waypoints.length - 1) / 24;
+    sampled = [];
+    for (let i = 0; i < 24; i++) {
+      sampled.push(waypoints[Math.round(i * step)]);
+    }
+    sampled.push(waypoints[waypoints.length - 1]);
+  }
+
+  // Tangtangon ang sunod-sunod nga parehas nga coordinates
+  const cleanPoints = [];
+  for (const pt of sampled) {
+    if (!cleanPoints.length) {
+      cleanPoints.push(pt);
+    } else {
+      const prev = cleanPoints[cleanPoints.length - 1];
+      if (map.distance(L.latLng(prev), L.latLng(pt)) > 5) {
+        cleanPoints.push(pt);
+      }
+    }
+  }
+
+  if (cleanPoints.length < 2) return null;
+
+  try {
+    const coordStr = cleanPoints.map(p => `${p[1]},${p[0]}`).join(";");
+    const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson`;
+    const res = await fetch(osrmUrl);
+    const data = await res.json();
+
+    if (res.ok && data.code === "Ok" && data.routes && data.routes.length) {
+      const route = data.routes[0];
+      return {
+        coords: route.geometry.coordinates.map(c => [c[1], c[0]]),
+        km: (route.distance / 1000).toFixed(2)
+      };
+    }
+  } catch (e) {
+    console.warn("OSRM fallback to recorded breadcrumbs:", e);
+  }
+
+  return {
+    coords: cleanPoints,
+    km: calculatePolylineKm(cleanPoints)
+  };
+}
+
 async function initTripView() {
-  const tripBounds = [];
-
-  if (origin) {
-    L.marker(origin, { icon: loadingPinIcon })
-      .addTo(map)
-      .bindPopup("<b>Loading Point</b>");
-    tripBounds.push(origin);
-  }
-
-  if (destination) {
-    L.marker(destination, { icon: deliveryPinIcon })
-      .addTo(map)
-      .bindPopup("<b>Delivery Point</b>");
-    tripBounds.push(destination);
-  }
-
   if (!origin && !destination && !selectedDriver && !selectedTrip) {
     document.getElementById("status").textContent = "Showing all live drivers on map.";
     return;
   }
 
-  // Samtang nagbiyahe pa: Walay pathway nga ipakita, pins + live blue GPS location lang
+  // Samtang En Route pa: Walay pathway nga ipakita, Blue Pin + Red Pin + nagdagan nga Blue GPS lang
   if (!isArrived) {
     document.getElementById("status").innerHTML = `
       <b>Status:</b> En Route (In Transit)<br>
       <b>Driver:</b> ${selectedDriver || "Assigned"}<br>
-      <i>Pathway will appear once driver arrives at destination.</i>
+      <i>Pathway and total distance will appear once driver arrives at destination.</i>
     `;
     if (tripBounds.length > 0 && !initialZoomDone) {
       map.fitBounds(tripBounds, { padding: [50, 50] });
@@ -257,16 +312,18 @@ async function initTripView() {
     return;
   }
 
-  // Kon Arrived na sa destination: I-trace ang aktwal nga pathway gikan sa GPS_Logs
-  document.getElementById("status").innerHTML = "<b>Status:</b> Arrived<br>Tracing actual pathway...";
+  // Kon Arrived na: I-render ang dili maputol nga pathway ug kuwentahon ang insaktong total distance
+  if (pathwayRendered && tracedPathwayLine) return;
+
+  document.getElementById("status").innerHTML = "<b>Status:</b> Arrived<br>Tracing complete pathway...";
 
   try {
     const response = await fetch(GPS_LOGS_CSV_URL + "&t=" + Date.now());
     const csvText = await response.text();
     const rows = parseCSV(csvText);
 
-    const actualTrail = [];
-    if (origin) actualTrail.push(origin);
+    const breadcrumbs = [];
+    if (origin) breadcrumbs.push(origin);
 
     rows.forEach(cols => {
       if (cols.length < 5) return;
@@ -278,36 +335,45 @@ async function initTripView() {
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
       const matchDriver = !selectedDriver || driver.toLowerCase() === selectedDriver.toLowerCase();
-      const matchTrip = !selectedTrip || tripId.toLowerCase() === selectedTrip.toLowerCase();
+      const matchTrip = !selectedTrip || !tripId || tripId.toLowerCase() === selectedTrip.toLowerCase();
 
       if (matchDriver && matchTrip) {
-        actualTrail.push([lat, lng]);
+        breadcrumbs.push([lat, lng]);
       }
     });
 
-    if (destination) actualTrail.push(destination);
+    if (urlGps) breadcrumbs.push(urlGps);
+    if (destination) breadcrumbs.push(destination);
 
-    if (actualTrail.length >= 2) {
-      tracedPathwayLine = L.polyline(actualTrail, {
-        color: "#2E7D32",
-        weight: 6,
-        opacity: 0.9
-      }).addTo(map);
+    if (breadcrumbs.length >= 2) {
+      const built = await buildContinuousRoadPathway(breadcrumbs);
+      if (built && built.coords.length >= 2) {
+        if (tracedPathwayLine) {
+          map.removeLayer(tracedPathwayLine);
+        }
 
-      const km = calculateActualKm(actualTrail);
-      document.getElementById("status").innerHTML = `
-        <b>Arrived - Actual Pathway Traced</b><br>
-        <b>Driver:</b> ${selectedDriver || "N/A"}<br>
-        <b>Distance Traveled:</b> ${km} km
-      `;
+        tracedPathwayLine = L.polyline(built.coords, {
+          color: "#2E7D32",
+          weight: 6,
+          opacity: 0.92
+        }).addTo(map);
 
-      if (!initialZoomDone) {
-        map.fitBounds(tracedPathwayLine.getBounds(), { padding: [50, 50] });
-        initialZoomDone = true;
+        pathwayRendered = true;
+
+        document.getElementById("status").innerHTML = `
+          <b>Arrived - Pathway Complete</b><br>
+          <b>Driver:</b> ${selectedDriver || "N/A"}<br>
+          <b>Total Distance:</b> ${built.km} km
+        `;
+
+        if (!initialZoomDone) {
+          map.fitBounds(tracedPathwayLine.getBounds(), { padding: [50, 50] });
+          initialZoomDone = true;
+        }
       }
     } else {
       document.getElementById("status").innerHTML = `
-        <b>Arrived</b><br>No GPS trail points recorded for this trip yet.
+        <b>Arrived</b><br>Insufficient GPS coordinates to trace pathway.
       `;
     }
   } catch (err) {
@@ -316,7 +382,7 @@ async function initTripView() {
 }
 
 // ==========================================
-// 5. LOAD ALL DRIVERS LIVE GPS (BLUE LOCATION ICON)
+// 5. LOAD LIVE DRIVER GPS (NAGDAGAN NGA BLUE DOT)
 // ==========================================
 async function updateLiveDrivers() {
   try {
@@ -338,6 +404,10 @@ async function updateLiveDrivers() {
 
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
+      if (selectedDriver && driverName.toLowerCase() !== selectedDriver.toLowerCase()) {
+        return;
+      }
+
       activeCount++;
       bounds.push([lat, lng]);
 
@@ -358,9 +428,12 @@ async function updateLiveDrivers() {
 
     document.getElementById("fleetCount").textContent = `Active Drivers: ${activeCount}`;
 
-    if (!origin && !destination && bounds.length > 0 && !initialZoomDone) {
-      map.fitBounds(bounds, { padding: [50, 50] });
-      initialZoomDone = true;
+    if (!isArrived && !initialZoomDone) {
+      const allPoints = [...tripBounds, ...bounds];
+      if (allPoints.length > 0) {
+        map.fitBounds(allPoints, { padding: [50, 50] });
+        initialZoomDone = true;
+      }
     }
 
   } catch (error) {
@@ -373,7 +446,12 @@ async function updateLiveDrivers() {
 // ==========================================
 initTripView();
 updateLiveDrivers();
-setInterval(updateLiveDrivers, 10000);
+setInterval(() => {
+  updateLiveDrivers();
+  if (isArrived && !pathwayRendered) {
+    initTripView();
+  }
+}, 10000);
 </script>
 </body>
 </html>
