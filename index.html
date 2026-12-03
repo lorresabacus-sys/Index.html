@@ -150,7 +150,7 @@ const destination = getCoordinate(params.get("d"));
 const vehicleStart = getCoordinate(params.get("v"));
 
 // ===================================
-// 2. CUSTOM ICONS (RED DESTINATION & GOOGLE MAPS BLUE GPS)
+// 2. CUSTOM ICONS
 // ===================================
 
 const redDestinationIcon = L.divIcon({
@@ -173,7 +173,7 @@ const googleMapsBlueGpsIcon = L.divIcon({
 // 3. INITIALIZE FREE OPENSTREETMAP
 // ===================================
 
-const map = L.map("map").setView([10.3157, 123.8854], 12);
+const map = L.map("map").setView([10.3157, 123.8854], 13);
 
 L.tileLayer(
   "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -190,8 +190,8 @@ L.tileLayer(
 let routeCoordinates = [];
 let totalDistance = 0;
 
-let plannedRouteLine = null; // Original planned route (gray dashed)
-let routeLine = null;        // Live driver GPS -> destination route (blue solid)
+let plannedRouteLine = null;
+let routeLine = null;
 let truckMarker = null;
 let loadingMarker = null;
 let deliveryMarker = null;
@@ -202,9 +202,10 @@ let latestGpsPosition = null;
 let lastRerouteTime = 0;
 let lastRerouteOrigin = null;
 let isRerouting = false;
+let hasCenteredOnLiveGps = false;
 
 // ===================================
-// 5. DISTANCE CALCULATION
+// 5. DISTANCE & LAYER SYNC
 // ===================================
 
 function distanceBetween(a, b) {
@@ -233,19 +234,17 @@ function syncRouteLayers() {
 }
 
 // ===================================
-// 6. LOAD FREE OSRM ROUTE (INITIAL PLANNED ROUTE)
+// 6. LOAD FREE OSRM ROUTE
 // ===================================
 
 async function loadRoute() {
-
   if (!origin || !destination) {
     document.getElementById("status").textContent =
-      "Error: Missing loading or delivery coordinates. Check URL parameters o and d.";
+      "Live GPS mode (no o & d coordinates yet).";
     return;
   }
 
   try {
-
     document.getElementById("status").textContent =
       "Calculating road route...";
 
@@ -286,14 +285,17 @@ async function loadRoute() {
       .addTo(map)
       .bindPopup("Loading Point");
 
-    // Red Pin for Destination Point
+    // Red Pin for Destination
     deliveryMarker = L.marker(destination, { icon: redDestinationIcon })
       .addTo(map)
       .bindPopup("Delivery Point (Destination)");
 
-    truckMarker = L.marker(vehicleStart || origin)
-      .addTo(map)
-      .bindPopup("Truck / Driver Location");
+    // Ipakita lang ang separate truckMarker kon naay explicit Traccar/vehicleStart coordinate
+    if (vehicleStart) {
+      truckMarker = L.marker(vehicleStart)
+        .addTo(map)
+        .bindPopup("Truck Location (Traccar)");
+    }
 
     syncRouteLayers();
 
@@ -312,15 +314,13 @@ async function loadRoute() {
     }
 
   } catch (error) {
-
     document.getElementById("status").textContent =
       "Error: " + error.message;
-
   }
 }
 
 // ===================================
-// 7. DYNAMIC ROUTE FROM DRIVER GPS -> DESTINATION
+// 7. DYNAMIC ROUTE FROM GPS -> DESTINATION
 // ===================================
 
 async function recalculateDriverToDestination(lat, lng, force = false) {
@@ -351,8 +351,8 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
   const now = Date.now();
 
   if (!force) {
-    if (now - lastRerouteTime < 5000) return;
-    if (lastRerouteOrigin && distanceBetween(lastRerouteOrigin, actualPosition) < 20) {
+    if (now - lastRerouteTime < 2000) return;
+    if (lastRerouteOrigin && distanceBetween(lastRerouteOrigin, actualPosition) < 5) {
       return;
     }
   }
@@ -395,12 +395,18 @@ async function recalculateDriverToDestination(lat, lng, force = false) {
   }
 }
 
+// Pwede tawagon gikan sa Traccar / AppSheet para i-update ang location sa sakyanan
 window.setVehiclePosition = function(lat, lng) {
+  if (!truckMarker && map) {
+    truckMarker = L.marker([lat, lng])
+      .addTo(map)
+      .bindPopup("Truck Location (Traccar)");
+  }
   recalculateDriverToDestination(lat, lng, true);
 };
 
 // ===================================
-// 8. LIVE DEVICE GPS TRACKING (GOOGLE MAPS BLUE PIN)
+// 8. LIVE GPS TRACKING (GOOGLE MAPS BLUE DOT)
 // ===================================
 
 function startLiveLocationTracking() {
@@ -433,11 +439,18 @@ function startLiveLocationTracking() {
           icon: googleMapsBlueGpsIcon
         })
           .addTo(map)
-          .bindPopup("Driver Live GPS Location");
+          .bindPopup("Live GPS Location");
       } else {
         myLocationMarker.setLatLng([lat, lng]);
         accuracyCircle.setLatLng([lat, lng]);
         accuracyCircle.setRadius(accuracy);
+      }
+
+      if (!origin || !destination) {
+        if (!hasCenteredOnLiveGps) {
+          map.setView([lat, lng], 16);
+          hasCenteredOnLiveGps = true;
+        }
       }
 
       syncRouteLayers();
@@ -455,7 +468,7 @@ function startLiveLocationTracking() {
     },
     {
       enableHighAccuracy: true,
-      maximumAge: 5000,
+      maximumAge: 2000,
       timeout: 15000
     }
   );
@@ -466,12 +479,13 @@ function startLiveLocationTracking() {
 // ===================================
 
 window.resetRoute = function() {
-
   if (!routeCoordinates.length) return;
 
   routeLine.setLatLngs(routeCoordinates);
 
-  truckMarker.setLatLng(origin);
+  if (truckMarker && origin) {
+    truckMarker.setLatLng(origin);
+  }
 
   syncRouteLayers();
 
@@ -486,7 +500,6 @@ window.resetRoute = function() {
   if (latestGpsPosition && !vehicleStart) {
     recalculateDriverToDestination(latestGpsPosition[0], latestGpsPosition[1], true);
   }
-
 };
 
 // ===================================
