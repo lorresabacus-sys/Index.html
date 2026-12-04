@@ -24,7 +24,7 @@ html, body, #map {
   background: white;
   padding: 14px;
   border-radius: 9px;
-  width: 270px;
+  width: 300px;
   box-shadow: 0 2px 10px rgba(0,0,0,0.2);
 }
 
@@ -36,7 +36,7 @@ html, body, #map {
   margin-top: 10px;
   font-size: 13px;
   color: #333;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 #gpsStatus {
@@ -51,6 +51,7 @@ html, body, #map {
   font-size: 11px;
   color: #555;
   word-break: break-all;
+  line-height: 1.35;
 }
 
 button {
@@ -118,7 +119,7 @@ button {
 
 <div id="panel">
   <b>Fleet Route Tracker</b>
-  <div id="status">Loading route...</div>
+  <div id="status">Loading trip data...</div>
   <div id="gpsStatus">Monitor mode (PC/Laptop GPS disabled)</div>
   <div id="coordsInfo">Driver GPS: waiting for feed...</div>
   <button onclick="resetRoute()" id="resetBtn">
@@ -133,7 +134,7 @@ button {
 <script>
 
 // ===================================
-// 1. IDENTIFIERS & COORDINATES (LOCAL CODE ONLY)
+// 1. IDENTIFIERS & COORDINATES
 // ===================================
 
 const DRIVER_COORDS_BY_ID = {
@@ -144,9 +145,8 @@ const DRIVER_COORDS_BY_ID = {
   "87301583": { name: "Joe Mar Ramones", coords: [10.32666, 123.93308] }
 };
 
-// Default identifier naka-set kang Samson Songcayawon
 const DEFAULT_IDENTIFIER = "79934222";
-
+const ARRIVAL_THRESHOLD_METERS = 50;
 const params = new URLSearchParams(window.location.search);
 
 function getCoordinate(value) {
@@ -165,17 +165,37 @@ function getCoordinate(value) {
   return [parts[0], parts[1]];
 }
 
+function resolveDriverEntry(rawIdentifier) {
+  const cleaned = (rawIdentifier || "").trim();
+  if (!cleaned) return { id: DEFAULT_IDENTIFIER, entry: DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER] };
+
+  if (DRIVER_COORDS_BY_ID[cleaned]) {
+    return { id: cleaned, entry: DRIVER_COORDS_BY_ID[cleaned] };
+  }
+
+  const lower = cleaned.toLowerCase();
+  for (const [id, info] of Object.entries(DRIVER_COORDS_BY_ID)) {
+    if (info.name.toLowerCase() === lower || info.name.toLowerCase().includes(lower)) {
+      return { id, entry: info };
+    }
+  }
+
+  return { id: cleaned, entry: null };
+}
+
 const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
-const trackerId = (params.get("tid") || params.get("id") || params.get("driver") || DEFAULT_IDENTIFIER).trim();
+const rawTid = params.get("tid") || params.get("id") || params.get("driver") || DEFAULT_IDENTIFIER;
+const resolvedDriver = resolveDriverEntry(rawTid);
+const trackerId = resolvedDriver.id;
 
-const initialDriverEntry = DRIVER_COORDS_BY_ID[trackerId] || DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER] || null;
 let driverCoords =
   getCoordinate(params.get("v") || params.get("gps")) ||
-  (initialDriverEntry ? initialDriverEntry.coords : [9.97286, 122.82371]);
-let driverLabel = initialDriverEntry
-  ? (initialDriverEntry.name + " (" + trackerId + ")")
-  : ("Samson Songcayawon (" + trackerId + ")");
+  (resolvedDriver.entry ? resolvedDriver.entry.coords : DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER].coords);
+
+let driverLabel = resolvedDriver.entry
+  ? (resolvedDriver.entry.name + " (" + trackerId + ")")
+  : (rawTid.trim() + " (" + trackerId + ")");
 
 // ===================================
 // 2. CUSTOM ICONS
@@ -215,22 +235,20 @@ L.tileLayer(
 // 4. STATE VARIABLES
 // ===================================
 
-let routeCoordinates = [];
-let totalDistance = 0;
-
-let plannedRouteLine = null;
-let routeLine = null;
 let loadingMarker = null;
 let deliveryMarker = null;
 let driverMarker = null;
+let completedPathwayLine = null;
 
-let lastRerouteTime = 0;
-let lastRerouteOrigin = null;
-let isRerouting = false;
+// Actual GPS history & distance travelled (base sa GPS pin)
+let gpsTrail = driverCoords ? [driverCoords] : [];
+let totalGpsDistanceMeters = 0;
+let hasArrivedAtDestination = false;
 let hasFittedInitialView = false;
+let livePollTimer = null;
 
 // ===================================
-// 5. HELPERS
+// 5. HELPERS & STATUS RENDERING
 // ===================================
 
 function distanceBetween(a, b) {
@@ -240,12 +258,37 @@ function distanceBetween(a, b) {
   );
 }
 
-function syncRouteLayers() {
-  if (plannedRouteLine && map.hasLayer(plannedRouteLine)) {
-    plannedRouteLine.bringToBack();
+function getDistanceToDestinationMeters() {
+  if (!driverCoords || !destination) return null;
+  return distanceBetween(driverCoords, destination);
+}
+
+function renderTripSummary() {
+  const traveledKm = (totalGpsDistanceMeters / 1000).toFixed(2);
+  const lines = [];
+
+  if (hasArrivedAtDestination) {
+    lines.push("Status: Arrived at Destination");
+    lines.push("Total Distance Travelled (GPS): " + traveledKm + " km");
+    lines.push("Pathway: Shown (actual roads passed)");
+  } else {
+    lines.push("Status: In Transit (GPS tracking)");
+    lines.push("Total Distance Travelled (GPS): " + traveledKm + " km");
+    if (destination && driverCoords) {
+      const distToDestKm = (getDistanceToDestinationMeters() / 1000).toFixed(2);
+      lines.push("Direct GPS to Destination: " + distToDestKm + " km");
+    } else if (!destination) {
+      lines.push("Destination (d): waiting for coordinate");
+    }
+    lines.push("Pathway: Appears upon arrival at destination");
   }
-  if (routeLine && map.hasLayer(routeLine)) {
-    routeLine.bringToFront();
+
+  document.getElementById("status").innerHTML = lines.join("<br>");
+}
+
+function syncLayers() {
+  if (completedPathwayLine && map.hasLayer(completedPathwayLine)) {
+    completedPathwayLine.bringToFront();
   }
   if (deliveryMarker && map.hasLayer(deliveryMarker)) {
     deliveryMarker.setZIndexOffset(400);
@@ -255,9 +298,114 @@ function syncRouteLayers() {
   }
 }
 
-function updateDriverMarker(lat, lng, label = "Samson Songcayawon (79934222)") {
+// ===================================
+// 6. PATHWAY UPON ARRIVAL AT DESTINATION
+// ===================================
+
+async function revealCompletedPathway() {
+  if (!gpsTrail.length) return;
+
+  // Gamiton ang actual GPS points nga giagian sa driver (pwede sad i-match sa road kung daghan points)
+  let pathwayCoords = [...gpsTrail];
+
+  if (pathwayCoords.length >= 2) {
+    try {
+      // Sample kung taas kaayo ang trail aron dili mabug-atan ang OSRM match/route
+      const sampled = sampleTrailPoints(pathwayCoords, 25);
+      const coordPairs = sampled.map(pt => pt[1] + "," + pt[0]).join(";");
+      const url = "https://router.project-osrm.org/route/v1/driving/" + coordPairs + "?overview=full&geometries=geojson";
+      const response = await fetch(url);
+      const data = await response.json();
+
+      if (response.ok && data.code === "Ok" && data.routes && data.routes.length) {
+        pathwayCoords = data.routes[0].geometry.coordinates.map(pt => [pt[1], pt[0]]);
+      }
+    } catch (e) {
+      // Fallback sa direktang GPS breadcrumb trail kung dili ma-match sa road
+      pathwayCoords = [...gpsTrail];
+    }
+  }
+
+  if (!completedPathwayLine) {
+    completedPathwayLine = L.polyline(pathwayCoords, {
+      color: "#1976D2",
+      weight: 5,
+      opacity: 0.95
+    }).addTo(map);
+  } else {
+    completedPathwayLine.setLatLngs(pathwayCoords);
+    if (!map.hasLayer(completedPathwayLine)) {
+      completedPathwayLine.addTo(map);
+    }
+  }
+
+  syncLayers();
+}
+
+function sampleTrailPoints(points, maxPoints) {
+  if (points.length <= maxPoints) return points;
+  const result = [];
+  const step = (points.length - 1) / (maxPoints - 1);
+  for (let i = 0; i < maxPoints; i++) {
+    result.push(points[Math.round(i * step)]);
+  }
+  return result;
+}
+
+function hideCompletedPathway() {
+  if (completedPathwayLine && map.hasLayer(completedPathwayLine)) {
+    map.removeLayer(completedPathwayLine);
+  }
+}
+
+async function checkDestinationArrival() {
+  if (!destination || !driverCoords) {
+    hasArrivedAtDestination = false;
+    hideCompletedPathway();
+    renderTripSummary();
+    return;
+  }
+
+  const distMeters = getDistanceToDestinationMeters();
+  if (distMeters !== null && distMeters <= ARRIVAL_THRESHOLD_METERS) {
+    hasArrivedAtDestination = true;
+    await revealCompletedPathway();
+  } else {
+    hasArrivedAtDestination = false;
+    hideCompletedPathway();
+  }
+
+  renderTripSummary();
+}
+
+// ===================================
+// 7. GPS MOVEMENT & DISTANCE CALCULATION
+// ===================================
+
+function recordGpsCoordinate(newPos) {
+  if (!gpsTrail.length) {
+    gpsTrail = [newPos];
+    return 0;
+  }
+
+  const prevPos = gpsTrail[gpsTrail.length - 1];
+  const movedMeters = distanceBetween(prevPos, newPos);
+
+  // I-count ang paglihok base sa GPS para maapil kung moliko o mag-laing dalan
+  if (movedMeters >= 2) {
+    totalGpsDistanceMeters += movedMeters;
+    gpsTrail.push(newPos);
+  }
+
+  return movedMeters;
+}
+
+function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "") {
   const pos = [Number(lat), Number(lng)];
   if (!Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) return;
+
+  const movedMeters = recordGpsCoordinate(pos);
+  driverCoords = pos;
 
   if (!driverMarker) {
     driverMarker = L.marker(pos, { icon: googleMapsBlueGpsIcon })
@@ -272,240 +420,113 @@ function updateDriverMarker(lat, lng, label = "Samson Songcayawon (79934222)") {
     label + ": " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6);
 
   document.getElementById("gpsStatus").textContent =
-    "Local driver pin active (Apps Script sync disabled)";
+    moveNote || (movedMeters >= 2
+      ? ("GPS moved +" + (movedMeters / 1000).toFixed(2) + " km • " + new Date().toLocaleTimeString())
+      : ("GPS active • " + new Date().toLocaleTimeString()));
   document.getElementById("gpsStatus").style.color = "#188038";
 
-  syncRouteLayers();
+  syncLayers();
+  checkDestinationArrival();
 }
 
-function fitMapToActivePoints(activePos) {
-  const boundsPoints = [];
-  if (origin) boundsPoints.push(origin);
-  if (destination) boundsPoints.push(destination);
-  if (activePos) boundsPoints.push(activePos);
+function fitInitialMap() {
+  const pts = [];
+  if (origin) pts.push(origin);
+  if (destination) pts.push(destination);
+  if (driverCoords) pts.push(driverCoords);
 
-  if (boundsPoints.length >= 2) {
-    map.fitBounds(L.latLngBounds(boundsPoints), { padding: [45, 45] });
-  } else if (activePos) {
-    map.setView(activePos, 15);
-  } else if (plannedRouteLine) {
-    map.fitBounds(plannedRouteLine.getBounds(), { padding: [45, 45] });
-  }
-}
-
-// ===================================
-// 6. LOAD PLANNED ROUTE (o -> d)
-// ===================================
-
-async function loadRoute() {
-  if (!origin || !destination) {
-    document.getElementById("status").textContent =
-      "Waiting for o & d coordinates.";
-
-    if (driverCoords && !hasFittedInitialView) {
-      updateDriverMarker(driverCoords[0], driverCoords[1], driverLabel);
-      map.setView(driverCoords, 15);
-      hasFittedInitialView = true;
-    }
-    return;
-  }
-
-  try {
-    document.getElementById("status").textContent =
-      "Calculating planned road route...";
-
-    const url =
-      "https://router.project-osrm.org/route/v1/driving/" +
-      origin[1] + "," + origin[0] + ";" +
-      destination[1] + "," + destination[0] +
-      "?overview=full&geometries=geojson";
-
-    const response = await fetch(url);
-    const data = await response.json();
-
-    if (!response.ok || data.code !== "Ok" || !data.routes || !data.routes.length) {
-      throw new Error(data.message || "Route unavailable");
-    }
-
-    routeCoordinates = data.routes[0].geometry.coordinates.map(
-      point => [point[1], point[0]]
-    );
-    totalDistance = data.routes[0].distance;
-
-    plannedRouteLine = L.polyline(routeCoordinates, {
-      color: "#4a4a4a",
-      weight: 9,
-      opacity: 0.65,
-      dashArray: "10, 8"
-    }).addTo(map);
-
-    routeLine = L.polyline(routeCoordinates, {
-      color: "#1976D2",
-      weight: 5,
-      opacity: 0.95
-    }).addTo(map);
-
-    loadingMarker = L.marker(origin)
-      .addTo(map)
-      .bindPopup("Loading Point");
-
-    deliveryMarker = L.marker(destination, { icon: redDestinationIcon })
-      .addTo(map)
-      .bindPopup("Delivery Point (Destination)");
-
-    syncRouteLayers();
-
-    document.getElementById("status").textContent =
-      "Planned Route: " + (totalDistance / 1000).toFixed(2) + " km";
-
-    if (driverCoords) {
-      updateDriverMarker(driverCoords[0], driverCoords[1], driverLabel);
-      if (!hasFittedInitialView) {
-        fitMapToActivePoints(driverCoords);
-        hasFittedInitialView = true;
-      }
-      await recalculateRouteToDestination(driverCoords[0], driverCoords[1], true);
-    } else if (!hasFittedInitialView) {
-      map.fitBounds(plannedRouteLine.getBounds(), { padding: [45, 45] });
-      hasFittedInitialView = true;
-    }
-
-  } catch (error) {
-    document.getElementById("status").textContent =
-      "Error: " + error.message;
+  if (pts.length >= 2) {
+    map.fitBounds(L.latLngBounds(pts), { padding: [45, 45] });
+  } else if (driverCoords) {
+    map.setView(driverCoords, 15);
   }
 }
 
-// ===================================
-// 7. DYNAMIC ROUTE: DRIVER PIN -> DESTINATION
-// ===================================
-
-async function recalculateRouteToDestination(lat, lng, force = false) {
-  if (!destination || !routeLine) return;
-
-  const actualPosition = [Number(lat), Number(lng)];
-  if (
-    !Number.isFinite(actualPosition[0]) ||
-    !Number.isFinite(actualPosition[1]) ||
-    Math.abs(actualPosition[0]) > 90 ||
-    Math.abs(actualPosition[1]) > 180
-  ) return;
-
-  const directMeters = distanceBetween(actualPosition, destination);
-  if (directMeters <= 50) {
-    routeLine.setLatLngs([actualPosition, destination]);
-    syncRouteLayers();
-    document.getElementById("status").textContent =
-      "Arrived at Destination (0.00 km)";
-    return;
-  }
-
-  const now = Date.now();
-  if (!force) {
-    if (now - lastRerouteTime < 1500) return;
-    if (lastRerouteOrigin && distanceBetween(lastRerouteOrigin, actualPosition) < 3) {
-      return;
-    }
-  }
-
-  if (isRerouting) return;
-  isRerouting = true;
-  lastRerouteTime = now;
-  lastRerouteOrigin = actualPosition;
-
-  try {
-    const url =
-      "https://router.project-osrm.org/route/v1/driving/" +
-      actualPosition[1] + "," + actualPosition[0] + ";" +
-      destination[1] + "," + destination[0] +
-      "?overview=full&geometries=geojson";
-
-    const response = await fetch(url);
-    const data = await response.json();
-
-    if (!response.ok || data.code !== "Ok" || !data.routes || !data.routes.length) {
-      throw new Error(data.message || "Live route unavailable");
-    }
-
-    const updatedRoute = data.routes[0].geometry.coordinates.map(
-      point => [point[1], point[0]]
-    );
-    const updatedDistanceKm = (data.routes[0].distance / 1000).toFixed(2);
-
-    routeLine.setLatLngs(updatedRoute);
-    syncRouteLayers();
-
-    document.getElementById("status").textContent =
-      "Driver to Destination: " + updatedDistanceKm + " km";
-
-  } catch (err) {
-    console.warn("Live reroute error:", err.message);
-  } finally {
-    isRerouting = false;
-  }
-}
-
-window.setVehiclePosition = function(lat, lng, label = "Samson Songcayawon (79934222)") {
+// Tawgon ni kung ma-detect ang bag-ong GPS coordinate sa driver
+window.setVehiclePosition = function(lat, lng, label = driverLabel) {
   const nLat = Number(lat);
   const nLng = Number(lng);
   if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return;
 
-  driverCoords = [nLat, nLng];
+  const prev = driverCoords ? [...driverCoords] : null;
+  const deltaMeters = prev ? distanceBetween(prev, [nLat, nLng]) : 0;
   driverLabel = label;
-  updateDriverMarker(nLat, nLng, label);
+
+  const note = deltaMeters >= 2
+    ? ("New GPS detected (+" + (deltaMeters / 1000).toFixed(2) + " km) • " + new Date().toLocaleTimeString())
+    : ("GPS checked • " + new Date().toLocaleTimeString());
+
+  updateDriverMarker(nLat, nLng, label, note);
 
   if (!hasFittedInitialView) {
-    fitMapToActivePoints(driverCoords);
+    fitInitialMap();
     hasFittedInitialView = true;
   }
+};
 
-  recalculateRouteToDestination(nLat, nLng, false);
+// Optional live polling hook para sa Traccar / Apps Script endpoint
+window.startLivePolling = function(fetchFn, intervalMs = 5000) {
+  if (livePollTimer) clearInterval(livePollTimer);
+  if (typeof fetchFn !== "function") return;
+
+  async function tick() {
+    try {
+      const point = await fetchFn(trackerId);
+      if (point && Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))) {
+        window.setVehiclePosition(Number(point.lat), Number(point.lng), point.label || driverLabel);
+      }
+    } catch (e) {
+      console.warn("Live poll error:", e.message);
+    }
+  }
+
+  tick();
+  livePollTimer = setInterval(tick, intervalMs);
 };
 
 // ===================================
-// 8. APPLY LOCAL DRIVER COORDINATES
-// ===================================
-
-function applyConfiguredDriverCoords() {
-  if (!driverCoords) return;
-  updateDriverMarker(driverCoords[0], driverCoords[1], driverLabel);
-  if (!hasFittedInitialView) {
-    fitMapToActivePoints(driverCoords);
-    hasFittedInitialView = true;
-  }
-  recalculateRouteToDestination(driverCoords[0], driverCoords[1], true);
-}
-
-// ===================================
-// 9. RESET VIEW
+// 8. RESET
 // ===================================
 
 window.resetRoute = function() {
-  if (!routeCoordinates.length) {
-    if (driverCoords) {
-      map.setView(driverCoords, 15);
-    }
-    return;
-  }
-
-  routeLine.setLatLngs(routeCoordinates);
-  syncRouteLayers();
-
-  fitMapToActivePoints(driverCoords);
-
-  document.getElementById("status").textContent =
-    "Planned Route: " + (totalDistance / 1000).toFixed(2) + " km";
-
-  if (driverCoords) {
-    recalculateRouteToDestination(driverCoords[0], driverCoords[1], true);
-  }
+  totalGpsDistanceMeters = 0;
+  hasArrivedAtDestination = false;
+  gpsTrail = driverCoords ? [[...driverCoords]] : [];
+  hideCompletedPathway();
+  renderTripSummary();
+  fitInitialMap();
 };
 
 // ===================================
-// 10. START
+// 9. INITIALIZE
 // ===================================
 
-loadRoute().then(applyConfiguredDriverCoords);
+function initTracker() {
+  if (origin) {
+    loadingMarker = L.marker(origin)
+      .addTo(map)
+      .bindPopup("Loading Point");
+  }
+
+  if (destination) {
+    deliveryMarker = L.marker(destination, { icon: redDestinationIcon })
+      .addTo(map)
+      .bindPopup("Delivery Point (Destination)");
+  }
+
+  if (driverCoords) {
+    updateDriverMarker(driverCoords[0], driverCoords[1], driverLabel);
+  } else {
+    renderTripSummary();
+  }
+
+  if (!hasFittedInitialView) {
+    fitInitialMap();
+    hasFittedInitialView = true;
+  }
+}
+
+initTracker();
 
 </script>
 
