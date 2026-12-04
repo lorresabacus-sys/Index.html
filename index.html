@@ -138,14 +138,15 @@ button {
 // ===================================
 
 const DRIVER_COORDS_BY_ID = {
-  "81576382": { name: "Christian Isidro", coords: [10.32579, 123.93368] },
-  "79934222": { name: "Samson Songcayawon", coords: [9.97286, 122.82371] },
-  "67735759": { name: "John Laurio", coords: [10.35424, 123.92632] },
-  "87301563": { name: "Ronie Nuenay", coords: [10.32666, 123.93308] },
-  "87301583": { name: "Joe Mar Ramones", coords: [10.32666, 123.93308] }
+  "79934222": { name: "Samson Songcayawon", coords: [9.97286, 122.82371], area: "Negros" },
+  "81576382": { name: "Christian Isidro", coords: [10.32579, 123.93368], area: "Cebu" },
+  "67735759": { name: "John Laurio", coords: [10.35424, 123.92632], area: "Cebu" },
+  "87301563": { name: "Ronie Nuenay", coords: [10.32666, 123.93308], area: "Cebu" },
+  "87301583": { name: "Joe Mar Ramones", coords: [10.32666, 123.93308], area: "Cebu" }
 };
 
-const DEFAULT_IDENTIFIER = "79934222";
+const DEFAULT_IDENTIFIER = "79934222"; // Samson Songcayawon (Negros)
+const MAX_REASONABLE_OFFSET_METERS = 150000; // 150 km (e.g., Cebu vs Negros)
 const ARRIVAL_THRESHOLD_METERS = 50;
 const params = new URLSearchParams(window.location.search);
 
@@ -165,37 +166,95 @@ function getCoordinate(value) {
   return [parts[0], parts[1]];
 }
 
-function resolveDriverEntry(rawIdentifier) {
-  const cleaned = (rawIdentifier || "").trim();
-  if (!cleaned) return { id: DEFAULT_IDENTIFIER, entry: DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER] };
+function haversineMeters(a, b) {
+  const toRad = deg => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(b[0] - a[0]);
+  const dLng = toRad(b[1] - a[1]);
+  const lat1 = toRad(a[0]);
+  const lat2 = toRad(b[0]);
 
-  if (DRIVER_COORDS_BY_ID[cleaned]) {
-    return { id: cleaned, entry: DRIVER_COORDS_BY_ID[cleaned] };
-  }
+  const x =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) *
+    Math.sin(dLng / 2) * Math.sin(dLng / 2);
 
-  const lower = cleaned.toLowerCase();
+  return 2 * R * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+}
+
+function findNearestDriverTo(targetCoords) {
+  if (!targetCoords) return { id: DEFAULT_IDENTIFIER, entry: DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER] };
+
+  let bestId = DEFAULT_IDENTIFIER;
+  let bestEntry = DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER];
+  let bestDist = Infinity;
+
   for (const [id, info] of Object.entries(DRIVER_COORDS_BY_ID)) {
-    if (info.name.toLowerCase() === lower || info.name.toLowerCase().includes(lower)) {
-      return { id, entry: info };
+    const d = haversineMeters(targetCoords, info.coords);
+    if (d < bestDist) {
+      bestDist = d;
+      bestId = id;
+      bestEntry = info;
     }
   }
 
-  return { id: cleaned, entry: null };
+  return { id: bestId, entry: bestEntry };
+}
+
+function resolveDriverEntry(rawIdentifier, referencePoint) {
+  const cleaned = (rawIdentifier || "").trim();
+  let chosen = null;
+
+  if (!cleaned) {
+    chosen = { id: DEFAULT_IDENTIFIER, entry: DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER] };
+  } else if (DRIVER_COORDS_BY_ID[cleaned]) {
+    chosen = { id: cleaned, entry: DRIVER_COORDS_BY_ID[cleaned] };
+  } else {
+    const lower = cleaned.toLowerCase();
+    for (const [id, info] of Object.entries(DRIVER_COORDS_BY_ID)) {
+      if (info.name.toLowerCase() === lower || info.name.toLowerCase().includes(lower)) {
+        chosen = { id, entry: info };
+        break;
+      }
+    }
+    if (!chosen) {
+      chosen = { id: cleaned, entry: null };
+    }
+  }
+
+  // Kung ang napiling driver layo kaayo sa trip reference point (pananglitan naa sa Cebu pero ang trip naa sa Negros),
+  // gamiton ang pinakaduol nga driver sa trip (sama kang Sir Samson sa Negros)
+  if (referencePoint && chosen.entry && chosen.entry.coords) {
+    const offsetMeters = haversineMeters(referencePoint, chosen.entry.coords);
+    if (offsetMeters > MAX_REASONABLE_OFFSET_METERS) {
+      const nearest = findNearestDriverTo(referencePoint);
+      return { ...nearest, fallbackFrom: chosen.entry.name };
+    }
+  }
+
+  return chosen;
 }
 
 const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
-const rawTid = params.get("tid") || params.get("id") || params.get("driver") || DEFAULT_IDENTIFIER;
-const resolvedDriver = resolveDriverEntry(rawTid);
+const explicitDriverCoords = getCoordinate(params.get("v") || params.get("gps"));
+const hasExplicitTidParam = Boolean(params.get("tid") || params.get("id") || params.get("driver"));
+const tripReferencePoint = origin || destination;
+
+const rawTid = hasExplicitTidParam
+  ? (params.get("tid") || params.get("id") || params.get("driver"))
+  : (tripReferencePoint ? findNearestDriverTo(tripReferencePoint).id : DEFAULT_IDENTIFIER);
+
+const resolvedDriver = resolveDriverEntry(rawTid, explicitDriverCoords ? null : tripReferencePoint);
 const trackerId = resolvedDriver.id;
 
 let driverCoords =
-  getCoordinate(params.get("v") || params.get("gps")) ||
+  explicitDriverCoords ||
   (resolvedDriver.entry ? resolvedDriver.entry.coords : DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER].coords);
 
 let driverLabel = resolvedDriver.entry
   ? (resolvedDriver.entry.name + " (" + trackerId + ")")
-  : (rawTid.trim() + " (" + trackerId + ")");
+  : (String(rawTid).trim() + " (" + trackerId + ")");
 
 // ===================================
 // 2. CUSTOM ICONS
@@ -305,12 +364,10 @@ function syncLayers() {
 async function revealCompletedPathway() {
   if (!gpsTrail.length) return;
 
-  // Gamiton ang actual GPS points nga giagian sa driver (pwede sad i-match sa road kung daghan points)
   let pathwayCoords = [...gpsTrail];
 
   if (pathwayCoords.length >= 2) {
     try {
-      // Sample kung taas kaayo ang trail aron dili mabug-atan ang OSRM match/route
       const sampled = sampleTrailPoints(pathwayCoords, 25);
       const coordPairs = sampled.map(pt => pt[1] + "," + pt[0]).join(";");
       const url = "https://router.project-osrm.org/route/v1/driving/" + coordPairs + "?overview=full&geometries=geojson";
@@ -321,7 +378,6 @@ async function revealCompletedPathway() {
         pathwayCoords = data.routes[0].geometry.coordinates.map(pt => [pt[1], pt[0]]);
       }
     } catch (e) {
-      // Fallback sa direktang GPS breadcrumb trail kung dili ma-match sa road
       pathwayCoords = [...gpsTrail];
     }
   }
@@ -391,7 +447,6 @@ function recordGpsCoordinate(newPos) {
   const prevPos = gpsTrail[gpsTrail.length - 1];
   const movedMeters = distanceBetween(prevPos, newPos);
 
-  // I-count ang paglihok base sa GPS para maapil kung moliko o mag-laing dalan
   if (movedMeters >= 2) {
     totalGpsDistanceMeters += movedMeters;
     gpsTrail.push(newPos);
@@ -419,8 +474,12 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "") {
   document.getElementById("coordsInfo").textContent =
     label + ": " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6);
 
+  const fallbackNote = resolvedDriver.fallbackFrom
+    ? ("Matched to " + (resolvedDriver.entry ? resolvedDriver.entry.name : trackerId) + " (skipped " + resolvedDriver.fallbackFrom + " in Cebu)")
+    : "";
+
   document.getElementById("gpsStatus").textContent =
-    moveNote || (movedMeters >= 2
+    moveNote || fallbackNote || (movedMeters >= 2
       ? ("GPS moved +" + (movedMeters / 1000).toFixed(2) + " km • " + new Date().toLocaleTimeString())
       : ("GPS active • " + new Date().toLocaleTimeString()));
   document.getElementById("gpsStatus").style.color = "#188038";
