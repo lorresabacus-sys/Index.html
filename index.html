@@ -419,7 +419,7 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "") {
     driverMarker.setPopupContent(label);
   }
 
-  if (movedMeters >= 2 && !destination) {
+  if (movedMeters >= 1) {
     map.panTo(pos, { animate: true });
   }
 
