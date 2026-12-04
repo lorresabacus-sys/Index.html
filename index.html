@@ -137,11 +137,11 @@ button {
 // 1. IDENTIFIERS, ENDPOINT & COORDINATES
 // ===================================
 
-const APPS_SCRIPT_GPS_URL = "https://script.google.com/macros/s/AKfycbzwTeXPAOhSrV9J9rKjqk0YqXZmpjSknxJfFyIF6BXsJz1hiI4KCWLMGwlpGOXg2LEIvg/exec";
+const APPS_SCRIPT_GPS_URL = "https://script.google.com/macros/s/AKfycbz18CQO7dPRJ-GUSmXq69vyb0DONXUOmYv652uRwVmXz_SUUrMZ3-_pDkhvynsP6DRYfg/exec";
 const POLL_INTERVAL_MS = 5000;
 
 const DRIVER_COORDS_BY_ID = {
-  "79934222": { name: "Samson Songcayawon", coords: [9.97286, 122.82371], area: "Negros" },
+  "79934222": { name: "Ronie Nuenay", coords: [10.32666, 123.93308], area: "Cebu" },
   "81576382": { name: "Christian Isidro", coords: [10.32665574, 123.93317065], area: "Cebu" },
   "67735759": { name: "John Laurio", coords: [10.35424, 123.92632], area: "Cebu" },
   "87301563": { name: "Ronie Nuenay", coords: [10.32666, 123.93308], area: "Cebu" },
@@ -228,7 +228,7 @@ const googleMapsBlueGpsIcon = L.divIcon({
 // 3. INITIALIZE MAP
 // ===================================
 
-const map = L.map("map").setView(driverCoords || [9.97286, 122.82371], 14);
+const map = L.map("map").setView(driverCoords || [10.32666, 123.93308], 15);
 
 L.tileLayer(
   "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -419,6 +419,10 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "") {
     driverMarker.setPopupContent(label);
   }
 
+  if (movedMeters >= 2 && !destination) {
+    map.panTo(pos, { animate: true });
+  }
+
   document.getElementById("coordsInfo").textContent =
     label + ": " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6);
 
@@ -445,7 +449,6 @@ function fitInitialMap() {
   }
 }
 
-// Tawgon ni kung ma-detect ang bag-ong GPS coordinate sa driver
 window.setVehiclePosition = function(lat, lng, label = driverLabel) {
   const nLat = Number(lat);
   const nLng = Number(lng);
@@ -467,7 +470,6 @@ window.setVehiclePosition = function(lat, lng, label = driverLabel) {
   }
 };
 
-// Live polling hook gikan sa Apps Script Web App
 window.startLivePolling = function(fetchFn, intervalMs = POLL_INTERVAL_MS) {
   if (livePollTimer) clearInterval(livePollTimer);
   if (typeof fetchFn !== "function") return;
