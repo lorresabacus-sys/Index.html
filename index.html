@@ -449,6 +449,7 @@ function fitInitialMap() {
   }
 }
 
+// Tawgon ni kung ma-detect ang bag-ong GPS coordinate sa driver
 window.setVehiclePosition = function(lat, lng, label = driverLabel) {
   const nLat = Number(lat);
   const nLng = Number(lng);
@@ -470,6 +471,7 @@ window.setVehiclePosition = function(lat, lng, label = driverLabel) {
   }
 };
 
+// Live polling hook gikan sa Apps Script Web App
 window.startLivePolling = function(fetchFn, intervalMs = POLL_INTERVAL_MS) {
   if (livePollTimer) clearInterval(livePollTimer);
   if (typeof fetchFn !== "function") return;
