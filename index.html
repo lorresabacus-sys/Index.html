@@ -120,7 +120,7 @@ button {
   <b>Fleet Route Tracker</b>
   <div id="status">Loading route...</div>
   <div id="gpsStatus">Monitor mode (PC/Laptop GPS disabled)</div>
-  <div id="coordsInfo">Driver GPS: waiting for live feed...</div>
+  <div id="coordsInfo">Driver GPS: waiting for feed...</div>
   <button onclick="resetRoute()" id="resetBtn">
     Reset
   </button>
@@ -133,13 +133,9 @@ button {
 <script>
 
 // ===================================
-// 1. CONFIG, IDENTIFIERS & COORDINATES
+// 1. IDENTIFIERS & COORDINATES (LOCAL CODE ONLY)
 // ===================================
 
-const APPS_SCRIPT_WEB_APP_URL =
-  "https://script.google.com/macros/s/AKfycbwtUB4EUfEJ2BpDBKlSmewCD5nIhOR2P-0coDBu8hmD516Iv0pe-0eXJV6mkfbV4nQnFA/exec";
-
-// Update [lat, lng] coordinates for each Identifier Number here
 const DRIVER_COORDS_BY_ID = {
   "81576382": { name: "Christian Isidro", coords: [10.32579, 123.93368] },
   "79934222": { name: "Samson Songcayawon", coords: [9.97286, 122.82371] },
@@ -148,7 +144,7 @@ const DRIVER_COORDS_BY_ID = {
   "87301583": { name: "Joe Mar Ramones", coords: [10.32666, 123.93308] }
 };
 
-// Default identifier when no tid/id/driver query parameter is present
+// Default identifier kung walay tid/id/driver sa URL
 const DEFAULT_IDENTIFIER = "81576382";
 
 const params = new URLSearchParams(window.location.search);
@@ -173,7 +169,7 @@ const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
 const trackerId = (params.get("tid") || params.get("id") || params.get("driver") || DEFAULT_IDENTIFIER).trim();
 
-let initialDriverEntry = DRIVER_COORDS_BY_ID[trackerId] || null;
+const initialDriverEntry = DRIVER_COORDS_BY_ID[trackerId] || null;
 let driverCoords =
   getCoordinate(params.get("v") || params.get("gps")) ||
   (initialDriverEntry ? initialDriverEntry.coords : null);
@@ -276,7 +272,7 @@ function updateDriverMarker(lat, lng, label = "Driver GPS Location") {
     label + ": " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6);
 
   document.getElementById("gpsStatus").textContent =
-    "Live driver feed active (PC/laptop GPS ignored)";
+    "Local driver pin active (Apps Script sync disabled)";
   document.getElementById("gpsStatus").style.color = "#188038";
 
   syncRouteLayers();
@@ -381,7 +377,7 @@ async function loadRoute() {
 }
 
 // ===================================
-// 7. DYNAMIC ROUTE: DRIVER GPS -> DESTINATION
+// 7. DYNAMIC ROUTE: DRIVER PIN -> DESTINATION
 // ===================================
 
 async function recalculateRouteToDestination(lat, lng, force = false) {
@@ -467,7 +463,7 @@ window.setVehiclePosition = function(lat, lng, label = "Driver GPS Location") {
 };
 
 // ===================================
-// 8. LOCAL CONFIG + APPS SCRIPT SYNC
+// 8. APPLY LOCAL DRIVER COORDINATES
 // ===================================
 
 function applyConfiguredDriverCoords() {
@@ -478,29 +474,6 @@ function applyConfiguredDriverCoords() {
     hasFittedInitialView = true;
   }
   recalculateRouteToDestination(driverCoords[0], driverCoords[1], true);
-}
-
-async function pollDriverFromAppsScript() {
-  if (!APPS_SCRIPT_WEB_APP_URL || !trackerId) return;
-
-  try {
-    const sep = APPS_SCRIPT_WEB_APP_URL.includes("?") ? "&" : "?";
-    const url =
-      APPS_SCRIPT_WEB_APP_URL +
-      sep +
-      "id=" + encodeURIComponent(trackerId) +
-      "&t=" + Date.now();
-
-    const response = await fetch(url, { cache: "no-store" });
-    const data = await response.json();
-
-    if (data && data.ok && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
-      const label = data.driver ? (data.driver + " (" + trackerId + ")") : ("ID: " + trackerId);
-      window.setVehiclePosition(Number(data.lat), Number(data.lng), label);
-    }
-  } catch (err) {
-    console.warn("Apps Script poll error:", err.message);
-  }
 }
 
 // ===================================
@@ -533,8 +506,6 @@ window.resetRoute = function() {
 // ===================================
 
 loadRoute().then(applyConfiguredDriverCoords);
-pollDriverFromAppsScript();
-setInterval(pollDriverFromAppsScript, 5000);
 
 </script>
 
