@@ -133,11 +133,23 @@ button {
 <script>
 
 // ===================================
-// 1. CONFIG & URL PARAMETERS
+// 1. CONFIG, IDENTIFIERS & COORDINATES
 // ===================================
 
 const APPS_SCRIPT_WEB_APP_URL =
   "https://script.google.com/macros/s/AKfycbwtUB4EUfEJ2BpDBKlSmewCD5nIhOR2P-0coDBu8hmD516Iv0pe-0eXJV6mkfbV4nQnFA/exec";
+
+// Update [lat, lng] coordinates for each Identifier Number here
+const DRIVER_COORDS_BY_ID = {
+  "81576382": { name: "Christian Isidro", coords: [10.32579, 123.93368] },
+  "79934222": { name: "Samson Songcayawon", coords: [9.97286, 122.82371] },
+  "67735759": { name: "John Laurio", coords: [10.35424, 123.92632] },
+  "87301563": { name: "Ronie Nuenay", coords: [10.32666, 123.93308] },
+  "87301583": { name: "Joe Mar Ramones", coords: [10.32666, 123.93308] }
+};
+
+// Default identifier when no tid/id/driver query parameter is present
+const DEFAULT_IDENTIFIER = "81576382";
 
 const params = new URLSearchParams(window.location.search);
 
@@ -159,8 +171,15 @@ function getCoordinate(value) {
 
 const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
-const trackerId = (params.get("tid") || params.get("id") || params.get("driver") || "").trim();
-let driverCoords = getCoordinate(params.get("v") || params.get("gps"));
+const trackerId = (params.get("tid") || params.get("id") || params.get("driver") || DEFAULT_IDENTIFIER).trim();
+
+let initialDriverEntry = DRIVER_COORDS_BY_ID[trackerId] || null;
+let driverCoords =
+  getCoordinate(params.get("v") || params.get("gps")) ||
+  (initialDriverEntry ? initialDriverEntry.coords : null);
+let driverLabel = initialDriverEntry
+  ? (initialDriverEntry.name + " (" + trackerId + ")")
+  : ("ID: " + trackerId);
 
 // ===================================
 // 2. CUSTOM ICONS
@@ -254,7 +273,7 @@ function updateDriverMarker(lat, lng, label = "Driver GPS Location") {
   }
 
   document.getElementById("coordsInfo").textContent =
-    "Driver GPS: " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6);
+    label + ": " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6);
 
   document.getElementById("gpsStatus").textContent =
     "Live driver feed active (PC/laptop GPS ignored)";
@@ -286,6 +305,12 @@ async function loadRoute() {
   if (!origin || !destination) {
     document.getElementById("status").textContent =
       "Waiting for o & d coordinates.";
+
+    if (driverCoords && !hasFittedInitialView) {
+      updateDriverMarker(driverCoords[0], driverCoords[1], driverLabel);
+      map.setView(driverCoords, 15);
+      hasFittedInitialView = true;
+    }
     return;
   }
 
@@ -338,7 +363,7 @@ async function loadRoute() {
       "Planned Route: " + (totalDistance / 1000).toFixed(2) + " km";
 
     if (driverCoords) {
-      updateDriverMarker(driverCoords[0], driverCoords[1], "Driver GPS Location");
+      updateDriverMarker(driverCoords[0], driverCoords[1], driverLabel);
       if (!hasFittedInitialView) {
         fitMapToActivePoints(driverCoords);
         hasFittedInitialView = true;
@@ -430,6 +455,7 @@ window.setVehiclePosition = function(lat, lng, label = "Driver GPS Location") {
   if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return;
 
   driverCoords = [nLat, nLng];
+  driverLabel = label;
   updateDriverMarker(nLat, nLng, label);
 
   if (!hasFittedInitialView) {
@@ -441,8 +467,18 @@ window.setVehiclePosition = function(lat, lng, label = "Driver GPS Location") {
 };
 
 // ===================================
-// 8. POLL APPS SCRIPT FOR DRIVER GPS
+// 8. LOCAL CONFIG + APPS SCRIPT SYNC
 // ===================================
+
+function applyConfiguredDriverCoords() {
+  if (!driverCoords) return;
+  updateDriverMarker(driverCoords[0], driverCoords[1], driverLabel);
+  if (!hasFittedInitialView) {
+    fitMapToActivePoints(driverCoords);
+    hasFittedInitialView = true;
+  }
+  recalculateRouteToDestination(driverCoords[0], driverCoords[1], true);
+}
 
 async function pollDriverFromAppsScript() {
   if (!APPS_SCRIPT_WEB_APP_URL || !trackerId) return;
@@ -459,7 +495,7 @@ async function pollDriverFromAppsScript() {
     const data = await response.json();
 
     if (data && data.ok && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
-      const label = data.driver ? ("Driver: " + data.driver) : ("ID: " + trackerId);
+      const label = data.driver ? (data.driver + " (" + trackerId + ")") : ("ID: " + trackerId);
       window.setVehiclePosition(Number(data.lat), Number(data.lng), label);
     }
   } catch (err) {
@@ -472,7 +508,12 @@ async function pollDriverFromAppsScript() {
 // ===================================
 
 window.resetRoute = function() {
-  if (!routeCoordinates.length) return;
+  if (!routeCoordinates.length) {
+    if (driverCoords) {
+      map.setView(driverCoords, 15);
+    }
+    return;
+  }
 
   routeLine.setLatLngs(routeCoordinates);
   syncRouteLayers();
@@ -491,7 +532,7 @@ window.resetRoute = function() {
 // 10. START
 // ===================================
 
-loadRoute();
+loadRoute().then(applyConfiguredDriverCoords);
 pollDriverFromAppsScript();
 setInterval(pollDriverFromAppsScript, 5000);
 
