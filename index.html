@@ -144,8 +144,8 @@ const DRIVER_COORDS_BY_ID = {
   "87301583": { name: "Joe Mar Ramones", coords: [10.32666, 123.93308] }
 };
 
-// Default identifier kung walay tid/id/driver sa URL
-const DEFAULT_IDENTIFIER = "81576382";
+// Default identifier naka-set kang Samson Songcayawon
+const DEFAULT_IDENTIFIER = "79934222";
 
 const params = new URLSearchParams(window.location.search);
 
@@ -169,13 +169,13 @@ const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
 const trackerId = (params.get("tid") || params.get("id") || params.get("driver") || DEFAULT_IDENTIFIER).trim();
 
-const initialDriverEntry = DRIVER_COORDS_BY_ID[trackerId] || null;
+const initialDriverEntry = DRIVER_COORDS_BY_ID[trackerId] || DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER] || null;
 let driverCoords =
   getCoordinate(params.get("v") || params.get("gps")) ||
-  (initialDriverEntry ? initialDriverEntry.coords : null);
+  (initialDriverEntry ? initialDriverEntry.coords : [9.97286, 122.82371]);
 let driverLabel = initialDriverEntry
   ? (initialDriverEntry.name + " (" + trackerId + ")")
-  : ("ID: " + trackerId);
+  : ("Samson Songcayawon (" + trackerId + ")");
 
 // ===================================
 // 2. CUSTOM ICONS
@@ -201,7 +201,7 @@ const googleMapsBlueGpsIcon = L.divIcon({
 // 3. INITIALIZE MAP
 // ===================================
 
-const map = L.map("map").setView([10.3157, 123.8854], 12);
+const map = L.map("map").setView(driverCoords || [9.97286, 122.82371], 14);
 
 L.tileLayer(
   "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -255,7 +255,7 @@ function syncRouteLayers() {
   }
 }
 
-function updateDriverMarker(lat, lng, label = "Driver GPS Location") {
+function updateDriverMarker(lat, lng, label = "Samson Songcayawon (79934222)") {
   const pos = [Number(lat), Number(lng)];
   if (!Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) return;
 
@@ -445,7 +445,7 @@ async function recalculateRouteToDestination(lat, lng, force = false) {
   }
 }
 
-window.setVehiclePosition = function(lat, lng, label = "Driver GPS Location") {
+window.setVehiclePosition = function(lat, lng, label = "Samson Songcayawon (79934222)") {
   const nLat = Number(lat);
   const nLng = Number(lng);
   if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return;
