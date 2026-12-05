@@ -120,8 +120,8 @@ button {
 <div id="panel">
 <b>Fleet Route Tracker</b>
 <div id="status">Loading trip data...</div>
-<div id="gpsStatus">Locating live GPS...</div>
-<div id="coordsInfo">Driver GPS: waiting for device GPS...</div>
+<div id="gpsStatus">Connecting to live GPS feed...</div>
+<div id="coordsInfo">Driver GPS: waiting for feed...</div>
 <button onclick="resetRoute()" id="resetBtn">
     Reset
 </button>
@@ -134,8 +134,11 @@ button {
 <script>
  
 // ===================================
-// 1. IDENTIFIERS & COORDINATES
+// 1. IDENTIFIERS, ENDPOINT & COORDINATES
 // ===================================
+ 
+const APPS_SCRIPT_GPS_URL = "https://script.google.com/macros/s/AKfycbwWkv2nLN6VSSa0HR6c_IHVbiPckHSMF39wc8CqlYvvd6sVPf1LbVdUzUzyx_3GDf0k_Q/exec%22;
+const POLL_INTERVAL_MS = 5000;
  
 const DRIVER_COORDS_BY_ID = {
   "79934222": { name: "Ronie Nuenay", coords: [9.97286, 122.82371], area: "Cebu" },
@@ -193,7 +196,9 @@ const rawTid = params.get("tid") || params.get("id") || params.get("driver") || 
 const resolvedDriver = resolveDriverEntry(rawTid);
 const trackerId = resolvedDriver.id;
  
-let driverCoords = explicitDriverCoords || origin || null;
+let driverCoords =
+  explicitDriverCoords ||
+  (resolvedDriver.entry ? resolvedDriver.entry.coords : DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER].coords);
  
 let driverLabel = resolvedDriver.entry
   ? (resolvedDriver.entry.name + " (" + trackerId + ")")
@@ -223,7 +228,7 @@ const googleMapsBlueGpsIcon = L.divIcon({
 // 3. INITIALIZE MAP
 // ===================================
  
-const map = L.map("map").setView(driverCoords || destination || [10.32666, 123.93308], 15);
+const map = L.map("map").setView(driverCoords || [10.32666, 123.93308], 15);
  
 L.tileLayer(
   "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -240,14 +245,14 @@ L.tileLayer(
 let loadingMarker = null;
 let deliveryMarker = null;
 let driverMarker = null;
-let accuracyCircle = null;
 let completedPathwayLine = null;
  
-// Actual GPS history & distance travelled (base sa live device GPS)
+// Actual GPS history & distance travelled (base sa GPS pin)
 let gpsTrail = driverCoords ? [driverCoords] : [];
 let totalGpsDistanceMeters = 0;
 let hasArrivedAtDestination = false;
 let hasFittedInitialView = false;
+let livePollTimer = null;
  
 // ===================================
 // 5. HELPERS & STATUS RENDERING
@@ -398,7 +403,7 @@ function recordGpsCoordinate(newPos) {
   return movedMeters;
 }
  
-function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accuracy = null) {
+function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "") {
   const pos = [Number(lat), Number(lng)];
   if (!Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) return;
  
@@ -414,22 +419,7 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accura
     driverMarker.setPopupContent(label);
   }
  
-  if (Number.isFinite(accuracy) && accuracy > 0) {
-    if (!accuracyCircle) {
-      accuracyCircle = L.circle(pos, {
-        radius: accuracy,
-        color: "#1a73e8",
-        fillColor: "#1a73e8",
-        fillOpacity: 0.12,
-        weight: 1
-      }).addTo(map);
-    } else {
-      accuracyCircle.setLatLng(pos);
-      accuracyCircle.setRadius(accuracy);
-    }
-  }
- 
-  if (movedMeters >= 1 || !hasFittedInitialView) {
+  if (movedMeters >= 1) {
     map.panTo(pos, { animate: true });
   }
  
@@ -439,7 +429,7 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accura
   document.getElementById("gpsStatus").textContent =
     moveNote || (movedMeters >= 2
       ? ("GPS moved +" + (movedMeters / 1000).toFixed(2) + " km • " + new Date().toLocaleTimeString())
-      : ("Live GPS active • " + new Date().toLocaleTimeString()));
+      : ("Live GPS sync active • " + new Date().toLocaleTimeString()));
   document.getElementById("gpsStatus").style.color = "#188038";
  
   syncLayers();
@@ -459,47 +449,51 @@ function fitInitialMap() {
   }
 }
  
-// ===================================
-// 8. LIVE DEVICE GPS TRACKING (BLUE DOT)
-// ===================================
+// Tawgon ni kung ma-detect ang bag-ong GPS coordinate sa driver
+window.setVehiclePosition = function(lat, lng, label = driverLabel) {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return;
  
-function startLiveDeviceGpsTracking() {
-  const gpsStatusEl = document.getElementById("gpsStatus");
+  const prev = driverCoords ? [...driverCoords] : null;
+  const deltaMeters = prev ? distanceBetween(prev, [nLat, nLng]) : 0;
+  driverLabel = label;
  
-  if (!("geolocation" in navigator)) {
-    gpsStatusEl.textContent = "GPS not supported on this browser.";
-    gpsStatusEl.style.color = "#d93025";
-    return;
+  const note = deltaMeters >= 2
+    ? ("New GPS detected (+" + (deltaMeters / 1000).toFixed(2) + " km) • " + new Date().toLocaleTimeString())
+    : ("GPS checked • " + new Date().toLocaleTimeString());
+ 
+  updateDriverMarker(nLat, nLng, label, note);
+ 
+  if (!hasFittedInitialView) {
+    fitInitialMap();
+    hasFittedInitialView = true;
+  }
+};
+ 
+// Live polling hook gikan sa Apps Script Web App
+window.startLivePolling = function(fetchFn, intervalMs = POLL_INTERVAL_MS) {
+  if (livePollTimer) clearInterval(livePollTimer);
+  if (typeof fetchFn !== "function") return;
+ 
+  async function tick() {
+    try {
+      const point = await fetchFn(trackerId);
+      if (point && Number.isFinite(Number(point.lat)) && Number.isFinite(Number(point.lng))) {
+        window.setVehiclePosition(Number(point.lat), Number(point.lng), point.label || driverLabel);
+      }
+    } catch (e) {
+      document.getElementById("gpsStatus").textContent = "Polling retry: " + e.message;
+      document.getElementById("gpsStatus").style.color = "#d93025";
+    }
   }
  
-  navigator.geolocation.watchPosition(
-    function (pos) {
-      const lat = pos.coords.latitude;
-      const lng = pos.coords.longitude;
-      const accuracy = pos.coords.accuracy;
- 
-      const note = "Live GPS active (±" + Math.round(accuracy) + "m) • " + new Date().toLocaleTimeString();
-      updateDriverMarker(lat, lng, driverLabel, note, accuracy);
- 
-      if (!hasFittedInitialView) {
-        fitInitialMap();
-        hasFittedInitialView = true;
-      }
-    },
-    function (err) {
-      gpsStatusEl.textContent = "GPS off/denied: " + err.message;
-      gpsStatusEl.style.color = "#d93025";
-    },
-    {
-      enableHighAccuracy: true,
-      maximumAge: 5000,
-      timeout: 15000
-    }
-  );
-}
+  tick();
+  livePollTimer = setInterval(tick, intervalMs);
+};
  
 // ===================================
-// 9. RESET
+// 8. RESET
 // ===================================
  
 window.resetRoute = function() {
@@ -512,7 +506,7 @@ window.resetRoute = function() {
 };
  
 // ===================================
-// 10. INITIALIZE & START LIVE DEVICE GPS
+// 9. INITIALIZE & START LIVE POLLING
 // ===================================
  
 function initTracker() {
@@ -530,13 +524,31 @@ function initTracker() {
  
   if (driverCoords) {
     updateDriverMarker(driverCoords[0], driverCoords[1], driverLabel);
-    fitInitialMap();
-    hasFittedInitialView = true;
   } else {
     renderTripSummary();
   }
  
-  startLiveDeviceGpsTracking();
+  if (!hasFittedInitialView) {
+    fitInitialMap();
+    hasFittedInitialView = true;
+  }
+ 
+  if (APPS_SCRIPT_GPS_URL && !APPS_SCRIPT_GPS_URL.includes("YOUR_APPS_SCRIPT_URL")) {
+    window.startLivePolling(async function(id) {
+      const url = APPS_SCRIPT_GPS_URL + "?id=" + encodeURIComponent(id) + "&t=" + Date.now();
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      if (!data || data.ok === false) {
+        throw new Error((data && data.error) || "No GPS record yet");
+      }
+      return {
+        lat: Number(data.lat),
+        lng: Number(data.lng),
+        label: data.label || data.driver || driverLabel
+      };
+    }, POLL_INTERVAL_MS);
+  }
 }
  
 initTracker();
