@@ -4,10 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Fleet Route Tracker</title>
- 
+
 <link rel="stylesheet"
 href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
- 
+
 <style>
 html, body, #map {
   height: 100%;
@@ -15,7 +15,7 @@ html, body, #map {
   margin: 0;
   font-family: Arial, sans-serif;
 }
- 
+
 #panel {
   position: absolute;
   top: 12px;
@@ -27,25 +27,25 @@ html, body, #map {
   width: 300px;
   box-shadow: 0 2px 10px rgba(0,0,0,0.2);
 }
- 
+
 #panel b {
   font-size: 17px;
 }
- 
+
 #status {
   margin-top: 10px;
   font-size: 13px;
   color: #333;
   line-height: 1.45;
 }
- 
+
 #gpsStatus {
   margin-top: 6px;
   font-size: 12px;
   color: #1a73e8;
   line-height: 1.35;
 }
- 
+
 #coordsInfo {
   margin-top: 6px;
   font-size: 11px;
@@ -53,7 +53,7 @@ html, body, #map {
   word-break: break-all;
   line-height: 1.35;
 }
- 
+
 button {
   margin-top: 10px;
   padding: 8px 12px;
@@ -63,17 +63,17 @@ button {
   color: white;
   cursor: pointer;
 }
- 
+
 #resetBtn {
   background: #666;
 }
- 
+
 /* Red Pin for Destination Point */
 .red-pin-wrapper {
   background: transparent;
   border: none;
 }
- 
+
 .red-pin {
   position: relative;
   width: 26px;
@@ -84,7 +84,7 @@ button {
   transform: rotate(-45deg);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
 }
- 
+
 .red-pin::after {
   content: "";
   position: absolute;
@@ -96,13 +96,13 @@ button {
   left: 50%;
   transform: translate(-50%, -50%);
 }
- 
+
 /* Google Maps-style Live GPS Blue Dot for Driver */
 .gmaps-gps-wrapper {
   background: transparent;
   border: none;
 }
- 
+
 .gmaps-gps-dot {
   position: relative;
   width: 18px;
@@ -114,9 +114,9 @@ button {
 }
 </style>
 </head>
- 
+
 <body>
- 
+
 <div id="panel">
 <b>Fleet Route Tracker</b>
 <div id="status">Loading trip data...</div>
@@ -126,17 +126,21 @@ button {
     Reset
 </button>
 </div>
- 
+
 <div id="map"></div>
- 
+
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
- 
+
 <script>
- 
+
 // ===================================
 // 1. IDENTIFIERS & COORDINATES
 // ===================================
- 
+
+// INSERTED: Apps Script URL for fetching live GPS from the Drivers sheet
+const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbw5YkqSx227VA2cgijrzBGh0lVtj5ABaZUr64II54vYcdm_N5DCTvG_3e1feBV5aDr6qA/exec";
+const SHEET_POLL_MS = 5000;
+
 const DRIVER_COORDS_BY_ID = {
   "79934222": { name: "Ronie Nuenay", coords: [9.97286, 122.82371], area: "Cebu" },
   "81576382": { name: "Christian Isidro", coords: [10.32665574, 123.93317065], area: "Cebu" },
@@ -144,16 +148,16 @@ const DRIVER_COORDS_BY_ID = {
   "87301563": { name: "Ronie Nuenay", coords: [10.32666, 123.93308], area: "Cebu" },
   "87301583": { name: "Joe Mar Ramones", coords: [10.32666, 123.93308], area: "Cebu" }
 };
- 
+
 const DEFAULT_IDENTIFIER = "79934222";
 const ARRIVAL_THRESHOLD_METERS = 50;
 const params = new URLSearchParams(window.location.search);
- 
+
 function getCoordinate(value) {
   if (!value) return null;
- 
+
   const parts = value.split(",").map(Number);
- 
+
   if (
     parts.length !== 2 ||
     !Number.isFinite(parts[0]) ||
@@ -161,49 +165,49 @@ function getCoordinate(value) {
     Math.abs(parts[0]) > 90 ||
     Math.abs(parts[1]) > 180
   ) return null;
- 
+
   return [parts[0], parts[1]];
 }
- 
+
 function resolveDriverEntry(rawIdentifier) {
   const cleaned = (rawIdentifier || "").trim();
   if (!cleaned) {
     return { id: DEFAULT_IDENTIFIER, entry: DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER] };
   }
- 
+
   if (DRIVER_COORDS_BY_ID[cleaned]) {
     return { id: cleaned, entry: DRIVER_COORDS_BY_ID[cleaned] };
   }
- 
+
   const lower = cleaned.toLowerCase();
   for (const [id, info] of Object.entries(DRIVER_COORDS_BY_ID)) {
     if (info.name.toLowerCase() === lower || info.name.toLowerCase().includes(lower)) {
       return { id, entry: info };
     }
   }
- 
+
   return { id: cleaned, entry: null };
 }
- 
+
 const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
 const explicitDriverCoords = getCoordinate(params.get("v") || params.get("gps"));
 const rawTid = params.get("tid") || params.get("id") || params.get("driver") || DEFAULT_IDENTIFIER;
- 
+
 const resolvedDriver = resolveDriverEntry(rawTid);
 const trackerId = resolvedDriver.id;
 const fallbackDriverCoords = resolvedDriver.entry ? resolvedDriver.entry.coords : null;
- 
+
 let driverCoords = explicitDriverCoords || origin || fallbackDriverCoords || null;
- 
+
 let driverLabel = resolvedDriver.entry
   ? (resolvedDriver.entry.name + " (" + trackerId + ")")
   : (String(rawTid).trim() + " (" + trackerId + ")");
- 
+
 // ===================================
 // 2. CUSTOM ICONS
 // ===================================
- 
+
 const redDestinationIcon = L.divIcon({
   className: "red-pin-wrapper",
   html: '<div class="red-pin"></div>',
@@ -211,7 +215,7 @@ const redDestinationIcon = L.divIcon({
   iconAnchor: [13, 26],
   popupAnchor: [0, -24]
 });
- 
+
 const googleMapsBlueGpsIcon = L.divIcon({
   className: "gmaps-gps-wrapper",
   html: '<div class="gmaps-gps-dot"></div>',
@@ -219,13 +223,13 @@ const googleMapsBlueGpsIcon = L.divIcon({
   iconAnchor: [9, 9],
   popupAnchor: [0, -10]
 });
- 
+
 // ===================================
 // 3. INITIALIZE MAP
 // ===================================
- 
+
 const map = L.map("map").setView(driverCoords || destination || [10.32666, 123.93308], 15);
- 
+
 L.tileLayer(
   "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
   {
@@ -233,50 +237,50 @@ L.tileLayer(
     attribution: '&copy; OpenStreetMap contributors'
   }
 ).addTo(map);
- 
+
 // ===================================
 // 4. STATE VARIABLES
 // ===================================
- 
+
 let loadingMarker = null;
 let deliveryMarker = null;
 let driverMarker = null;
 let accuracyCircle = null;
 let completedPathwayLine = null;
- 
-// Actual GPS history & distance travelled (base sa live device GPS kung cellphone)
+
+// Actual GPS history and distance travelled (based on live device GPS when used on a mobile phone)
 let gpsTrail = driverCoords ? [driverCoords] : [];
 let totalGpsDistanceMeters = 0;
 let hasArrivedAtDestination = false;
 let hasFittedInitialView = false;
- 
+
 // ===================================
 // 5. HELPERS & STATUS RENDERING
 // ===================================
- 
+
 function isMobilePhoneDevice() {
   const ua = navigator.userAgent || "";
   const isTouchPhone = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
   const isSmallScreen = window.matchMedia && window.matchMedia("(max-width: 768px)").matches;
   return isTouchPhone || isSmallScreen;
 }
- 
+
 function distanceBetween(a, b) {
   return map.distance(
     L.latLng(a[0], a[1]),
     L.latLng(b[0], b[1])
   );
 }
- 
+
 function getDistanceToDestinationMeters() {
   if (!driverCoords || !destination) return null;
   return distanceBetween(driverCoords, destination);
 }
- 
+
 function renderTripSummary() {
   const traveledKm = (totalGpsDistanceMeters / 1000).toFixed(2);
   const lines = [];
- 
+
   if (hasArrivedAtDestination) {
     lines.push("Status: Arrived at Destination");
     lines.push("Total Distance Travelled (GPS): " + traveledKm + " km");
@@ -292,10 +296,10 @@ function renderTripSummary() {
     }
     lines.push("Pathway: Appears upon arrival at destination");
   }
- 
+
   document.getElementById("status").innerHTML = lines.join("<br>");
 }
- 
+
 function syncLayers() {
   if (completedPathwayLine && map.hasLayer(completedPathwayLine)) {
     completedPathwayLine.bringToFront();
@@ -307,16 +311,16 @@ function syncLayers() {
     driverMarker.setZIndexOffset(800);
   }
 }
- 
+
 // ===================================
 // 6. PATHWAY UPON ARRIVAL AT DESTINATION
 // ===================================
- 
+
 async function revealCompletedPathway() {
   if (!gpsTrail.length) return;
- 
+
   let pathwayCoords = [...gpsTrail];
- 
+
   if (pathwayCoords.length >= 2) {
     try {
       const sampled = sampleTrailPoints(pathwayCoords, 25);
@@ -324,7 +328,7 @@ async function revealCompletedPathway() {
       const url = "https://router.project-osrm.org/route/v1/driving/" + coordPairs + "?overview=full&geometries=geojson";
       const response = await fetch(url);
       const data = await response.json();
- 
+
       if (response.ok && data.code === "Ok" && data.routes && data.routes.length) {
         pathwayCoords = data.routes[0].geometry.coordinates.map(pt => [pt[1], pt[0]]);
       }
@@ -332,7 +336,7 @@ async function revealCompletedPathway() {
       pathwayCoords = [...gpsTrail];
     }
   }
- 
+
   if (!completedPathwayLine) {
     completedPathwayLine = L.polyline(pathwayCoords, {
       color: "#1976D2",
@@ -345,10 +349,10 @@ async function revealCompletedPathway() {
       completedPathwayLine.addTo(map);
     }
   }
- 
+
   syncLayers();
 }
- 
+
 function sampleTrailPoints(points, maxPoints) {
   if (points.length <= maxPoints) return points;
   const result = [];
@@ -358,13 +362,13 @@ function sampleTrailPoints(points, maxPoints) {
   }
   return result;
 }
- 
+
 function hideCompletedPathway() {
   if (completedPathwayLine && map.hasLayer(completedPathwayLine)) {
     map.removeLayer(completedPathwayLine);
   }
 }
- 
+
 async function checkDestinationArrival() {
   if (!destination || !driverCoords) {
     hasArrivedAtDestination = false;
@@ -372,7 +376,7 @@ async function checkDestinationArrival() {
     renderTripSummary();
     return;
   }
- 
+
   const distMeters = getDistanceToDestinationMeters();
   if (distMeters !== null && distMeters <= ARRIVAL_THRESHOLD_METERS) {
     hasArrivedAtDestination = true;
@@ -381,38 +385,38 @@ async function checkDestinationArrival() {
     hasArrivedAtDestination = false;
     hideCompletedPathway();
   }
- 
+
   renderTripSummary();
 }
- 
+
 // ===================================
 // 7. GPS MOVEMENT & DISTANCE CALCULATION
 // ===================================
- 
+
 function recordGpsCoordinate(newPos) {
   if (!gpsTrail.length) {
     gpsTrail = [newPos];
     return 0;
   }
- 
+
   const prevPos = gpsTrail[gpsTrail.length - 1];
   const movedMeters = distanceBetween(prevPos, newPos);
- 
+
   if (movedMeters >= 2) {
     totalGpsDistanceMeters += movedMeters;
     gpsTrail.push(newPos);
   }
- 
+
   return movedMeters;
 }
- 
+
 function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accuracy = null) {
   const pos = [Number(lat), Number(lng)];
   if (!Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) return;
- 
+
   const movedMeters = recordGpsCoordinate(pos);
   driverCoords = pos;
- 
+
   if (!driverMarker) {
     driverMarker = L.marker(pos, { icon: googleMapsBlueGpsIcon })
       .addTo(map)
@@ -421,7 +425,7 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accura
     driverMarker.setLatLng(pos);
     driverMarker.setPopupContent(label);
   }
- 
+
   if (Number.isFinite(accuracy) && accuracy > 0) {
     if (!accuracyCircle) {
       accuracyCircle = L.circle(pos, {
@@ -436,58 +440,58 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accura
       accuracyCircle.setRadius(accuracy);
     }
   }
- 
+
   if (movedMeters >= 1 || !hasFittedInitialView) {
     map.panTo(pos, { animate: true });
   }
- 
+
   document.getElementById("coordsInfo").textContent =
     label + ": " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6);
- 
+
   if (moveNote) {
     document.getElementById("gpsStatus").textContent = moveNote;
     document.getElementById("gpsStatus").style.color = "#188038";
   }
- 
+
   syncLayers();
   checkDestinationArrival();
 }
- 
+
 function fitInitialMap() {
   const pts = [];
   if (origin) pts.push(origin);
   if (destination) pts.push(destination);
   if (driverCoords) pts.push(driverCoords);
- 
+
   if (pts.length >= 2) {
     map.fitBounds(L.latLngBounds(pts), { padding: [45, 45] });
   } else if (driverCoords) {
     map.setView(driverCoords, 15);
   }
 }
- 
+
 // ===================================
 // 8. LIVE DEVICE GPS TRACKING (CELLPHONE ONLY)
 // ===================================
- 
+
 function startLiveDeviceGpsTracking() {
   const gpsStatusEl = document.getElementById("gpsStatus");
- 
+
   if (!("geolocation" in navigator)) {
     gpsStatusEl.textContent = "GPS not supported on this device.";
     gpsStatusEl.style.color = "#d93025";
     return;
   }
- 
+
   navigator.geolocation.watchPosition(
     function (pos) {
       const lat = pos.coords.latitude;
       const lng = pos.coords.longitude;
       const accuracy = pos.coords.accuracy;
- 
+
       const note = "Live Phone GPS active (±" + Math.round(accuracy) + "m) • " + new Date().toLocaleTimeString();
       updateDriverMarker(lat, lng, driverLabel, note, accuracy);
- 
+
       if (!hasFittedInitialView) {
         fitInitialMap();
         hasFittedInitialView = true;
@@ -504,11 +508,46 @@ function startLiveDeviceGpsTracking() {
     }
   );
 }
- 
+
+// ===================================
+// 8B. INSERTED: APPS SCRIPT DRIVER GPS POLLING
+// ===================================
+
+async function fetchDriverGpsFromSheet() {
+  const gpsStatusEl = document.getElementById("gpsStatus");
+  if (!APPS_SCRIPT_URL) return;
+
+  try {
+    const url = APPS_SCRIPT_URL + "?id=" + encodeURIComponent(trackerId) + "&_t=" + Date.now();
+    const res = await fetch(url);
+    const data = await res.json();
+
+    if (data && data.ok && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
+      const labelToUse = data.label || driverLabel;
+      driverLabel = labelToUse;
+      const note = "Sheet GPS (" + trackerId + ") • " + (data.updatedAt || new Date().toLocaleTimeString());
+      updateDriverMarker(Number(data.lat), Number(data.lng), labelToUse, note, null);
+
+      if (!hasFittedInitialView) {
+        fitInitialMap();
+        hasFittedInitialView = true;
+      }
+    } else if (data && data.message && gpsStatusEl) {
+      gpsStatusEl.textContent = "Sheet: " + data.message;
+      gpsStatusEl.style.color = "#d93025";
+    }
+  } catch (err) {
+    if (gpsStatusEl) {
+      gpsStatusEl.textContent = "Sheet sync error: " + err.message;
+      gpsStatusEl.style.color = "#d93025";
+    }
+  }
+}
+
 // ===================================
 // 9. RESET
 // ===================================
- 
+
 window.resetRoute = function() {
   totalGpsDistanceMeters = 0;
   hasArrivedAtDestination = false;
@@ -517,26 +556,26 @@ window.resetRoute = function() {
   renderTripSummary();
   fitInitialMap();
 };
- 
+
 // ===================================
 // 10. INITIALIZE
 // ===================================
- 
+
 function initTracker() {
   const gpsStatusEl = document.getElementById("gpsStatus");
- 
+
   if (origin) {
     loadingMarker = L.marker(origin)
       .addTo(map)
       .bindPopup("Loading Point");
   }
- 
+
   if (destination) {
     deliveryMarker = L.marker(destination, { icon: redDestinationIcon })
       .addTo(map)
       .bindPopup("Delivery Point (Destination)");
   }
- 
+
   if (driverCoords) {
     updateDriverMarker(driverCoords[0], driverCoords[1], driverLabel);
     fitInitialMap();
@@ -544,18 +583,22 @@ function initTracker() {
   } else {
     renderTripSummary();
   }
- 
+
   if (isMobilePhoneDevice()) {
-    startLiveDeviceGpsTracking();
+    // startLiveDeviceGpsTracking();
   } else {
     gpsStatusEl.textContent = "PC View Mode • Live GPS disabled on PC";
     gpsStatusEl.style.color = "#555";
   }
+
+  // INSERTED: Runs even when startLiveDeviceGpsTracking() is commented out
+  fetchDriverGpsFromSheet();
+  setInterval(fetchDriverGpsFromSheet, SHEET_POLL_MS);
 }
- 
+
 initTracker();
- 
+
 </script>
- 
+
 </body>
 </html>
