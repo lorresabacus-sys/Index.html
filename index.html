@@ -24,7 +24,7 @@ html, body, #map {
   background: white;
   padding: 14px;
   border-radius: 9px;
-  width: 300px;
+  width: 310px;
   box-shadow: 0 2px 10px rgba(0,0,0,0.2);
 }
 
@@ -54,14 +54,30 @@ html, body, #map {
   line-height: 1.35;
 }
 
-button {
+.btn-group {
+  display: flex;
+  gap: 8px;
   margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+button {
   padding: 8px 12px;
   border: none;
   border-radius: 5px;
   background: #1976d2;
   color: white;
+  font-weight: bold;
+  font-size: 12px;
   cursor: pointer;
+}
+
+button:hover {
+  opacity: 0.9;
+}
+
+#arriveBtn {
+  background: #188038;
 }
 
 #resetBtn {
@@ -118,13 +134,18 @@ button {
 <body>
 
 <div id="panel">
-<b>Fleet Route Tracker</b>
-<div id="status">Loading trip data...</div>
-<div id="gpsStatus">Locating live GPS...</div>
-<div id="coordsInfo">Driver GPS: waiting for coordinates...</div>
-<button onclick="resetRoute()" id="resetBtn">
-    Reset
-</button>
+  <b>Fleet Route Tracker</b>
+  <div id="status">Loading trip data...</div>
+  <div id="gpsStatus">Locating live GPS...</div>
+  <div id="coordsInfo">Driver GPS: waiting for coordinates...</div>
+  <div class="btn-group">
+    <button onclick="confirmManualArrival()" id="arriveBtn">
+      Confirm Arrival
+    </button>
+    <button onclick="resetRoute()" id="resetBtn">
+      Reset
+    </button>
+  </div>
 </div>
 
 <div id="map"></div>
@@ -137,7 +158,6 @@ button {
 // 1. IDENTIFIERS & COORDINATES
 // ===================================
 
-// Apps Script URL for fetching live GPS from the Drivers sheet
 const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbw5YkqSx227VA2cgijrzBGh0lVtj5ABaZUr64II54vYcdm_N5DCTvG_3e1feBV5aDr6qA/exec";
 const SHEET_POLL_MS = 5000;
 
@@ -150,7 +170,8 @@ const DRIVER_COORDS_BY_ID = {
 };
 
 const DEFAULT_IDENTIFIER = "79934222";
-const ARRIVAL_THRESHOLD_METERS = 50;
+// Increased to 250m so large mill compounds trigger arrival automatically
+const ARRIVAL_THRESHOLD_METERS = 250;
 const params = new URLSearchParams(window.location.search);
 
 function cleanIdentifier(value) {
@@ -198,16 +219,21 @@ const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
 const explicitDriverCoords = getCoordinate(params.get("v") || params.get("gps"));
 const rawTid = params.get("tid") || params.get("id") || params.get("driver") || DEFAULT_IDENTIFIER;
+const tripId = cleanIdentifier(params.get("trip") || params.get("tripid") || "default");
+const urlStatus = cleanIdentifier(params.get("status")).toLowerCase();
 
 const resolvedDriver = resolveDriverEntry(rawTid);
 const trackerId = resolvedDriver.id;
 const fallbackDriverCoords = resolvedDriver.entry ? resolvedDriver.entry.coords : null;
 
-let driverCoords = explicitDriverCoords || origin || fallbackDriverCoords || null;
+let driverCoords = explicitDriverCoords || fallbackDriverCoords || origin || null;
 
 let driverLabel = resolvedDriver.entry
   ? (resolvedDriver.entry.name + " (" + trackerId + ")")
   : (cleanIdentifier(rawTid) + " (" + trackerId + ")");
+
+// LocalStorage Key so the pathway survives page reloads
+const STORAGE_KEY = "fleet_trail_" + trackerId + "_" + tripId;
 
 // ===================================
 // 2. CUSTOM ICONS
@@ -244,7 +270,7 @@ L.tileLayer(
 ).addTo(map);
 
 // ===================================
-// 4. STATE VARIABLES
+// 4. STATE VARIABLES & STORAGE
 // ===================================
 
 let loadingMarker = null;
@@ -253,11 +279,42 @@ let driverMarker = null;
 let accuracyCircle = null;
 let completedPathwayLine = null;
 
-// Actual GPS history and distance travelled (based on live device GPS when used on a mobile phone)
-let gpsTrail = driverCoords ? [driverCoords] : [];
+let gpsTrail = [];
 let totalGpsDistanceMeters = 0;
 let hasArrivedAtDestination = false;
+let manualArrivalConfirmed = (urlStatus === "completed" || urlStatus === "arrived");
 let hasFittedInitialView = false;
+
+function loadSavedTrail() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed.trail) && parsed.trail.length > 0) {
+        gpsTrail = parsed.trail;
+        totalGpsDistanceMeters = Number(parsed.distance) || 0;
+        if (parsed.manualArrived) manualArrivalConfirmed = true;
+        return;
+      }
+    }
+  } catch (e) {}
+
+  // Start trail with origin if available, then current driver position
+  if (origin) gpsTrail.push(origin);
+  if (driverCoords && (!origin || distanceBetween(origin, driverCoords) > 5)) {
+    gpsTrail.push(driverCoords);
+  }
+}
+
+function saveTrail() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      trail: gpsTrail,
+      distance: totalGpsDistanceMeters,
+      manualArrived: manualArrivalConfirmed
+    }));
+  } catch (e) {}
+}
 
 // ===================================
 // 5. HELPERS & STATUS RENDERING
@@ -285,11 +342,17 @@ function getDistanceToDestinationMeters() {
 function renderTripSummary() {
   const traveledKm = (totalGpsDistanceMeters / 1000).toFixed(2);
   const lines = [];
+  const arriveBtn = document.getElementById("arriveBtn");
 
   if (hasArrivedAtDestination) {
-    lines.push("Status: Arrived at Destination");
-    lines.push("Total Distance Travelled (GPS): " + traveledKm + " km");
-    lines.push("Pathway: Shown (actual roads passed)");
+    lines.push("Status: <b style='color:#188038;font-size:13px;'>Arrived at Destination</b>");
+    lines.push("Total Distance Travelled: " + traveledKm + " km");
+    lines.push("Pathway: <b style='color:#1976D2;font-size:13px;'>Shown (actual route)</b>");
+    if (arriveBtn) {
+      arriveBtn.textContent = "Arrived ✓";
+      arriveBtn.disabled = true;
+      arriveBtn.style.opacity = "0.6";
+    }
   } else {
     lines.push("Status: In Transit (GPS tracking)");
     lines.push("Total Distance Travelled (GPS): " + traveledKm + " km");
@@ -300,6 +363,11 @@ function renderTripSummary() {
       lines.push("Destination (d): waiting for coordinate");
     }
     lines.push("Pathway: Appears upon arrival at destination");
+    if (arriveBtn) {
+      arriveBtn.textContent = "Confirm Arrival";
+      arriveBtn.disabled = false;
+      arriveBtn.style.opacity = "1";
+    }
   }
 
   document.getElementById("status").innerHTML = lines.join("<br>");
@@ -308,6 +376,9 @@ function renderTripSummary() {
 function syncLayers() {
   if (completedPathwayLine && map.hasLayer(completedPathwayLine)) {
     completedPathwayLine.bringToFront();
+  }
+  if (loadingMarker && map.hasLayer(loadingMarker)) {
+    loadingMarker.setZIndexOffset(300);
   }
   if (deliveryMarker && map.hasLayer(deliveryMarker)) {
     deliveryMarker.setZIndexOffset(400);
@@ -322,31 +393,45 @@ function syncLayers() {
 // ===================================
 
 async function revealCompletedPathway() {
-  if (!gpsTrail.length) return;
+  // Build waypoints: ensure origin is at the start if available
+  let rawPoints = [...gpsTrail];
+  if (origin && rawPoints.length > 0 && distanceBetween(origin, rawPoints[0]) > 50) {
+    rawPoints.unshift(origin);
+  }
 
-  let pathwayCoords = [...gpsTrail];
+  // If map was opened after arrival and only has 1 point, use driverCoords or destination
+  if (rawPoints.length < 2 && origin && (driverCoords || destination)) {
+    rawPoints = [origin, driverCoords || destination];
+  }
 
-  if (pathwayCoords.length >= 2) {
-    try {
-      const sampled = sampleTrailPoints(pathwayCoords, 25);
-      const coordPairs = sampled.map(pt => pt[1] + "," + pt[0]).join(";");
-      const url = "https://router.project-osrm.org/route/v1/driving/" + coordPairs + "?overview=full&geometries=geojson";
-      const response = await fetch(url);
-      const data = await response.json();
+  if (rawPoints.length < 2) return;
 
-      if (response.ok && data.code === "Ok" && data.routes && data.routes.length) {
-        pathwayCoords = data.routes[0].geometry.coordinates.map(pt => [pt[1], pt[0]]);
+  let pathwayCoords = [...rawPoints];
+
+  try {
+    const sampled = sampleTrailPoints(pathwayCoords, 25);
+    const coordPairs = sampled.map(pt => pt[1] + "," + pt[0]).join(";");
+    const url = "https://router.project-osrm.org/route/v1/driving/" + coordPairs + "?overview=full&geometries=geojson";
+    const response = await fetch(url);
+    const data = await response.json();
+
+    if (response.ok && data.code === "Ok" && data.routes && data.routes.length) {
+      pathwayCoords = data.routes[0].geometry.coordinates.map(pt => [pt[1], pt[0]]);
+      // Update distance from OSRM actual road distance if GPS distance was 0
+      if (totalGpsDistanceMeters === 0 && data.routes[0].distance) {
+        totalGpsDistanceMeters = data.routes[0].distance;
+        renderTripSummary();
       }
-    } catch (e) {
-      pathwayCoords = [...gpsTrail];
     }
+  } catch (e) {
+    pathwayCoords = [...rawPoints];
   }
 
   if (!completedPathwayLine) {
     completedPathwayLine = L.polyline(pathwayCoords, {
       color: "#1976D2",
-      weight: 5,
-      opacity: 0.95
+      weight: 6,
+      opacity: 0.9
     }).addTo(map);
   } else {
     completedPathwayLine.setLatLngs(pathwayCoords);
@@ -355,6 +440,8 @@ async function revealCompletedPathway() {
     }
   }
 
+  // Zoom map to fit the entire pathway
+  map.fitBounds(completedPathwayLine.getBounds(), { padding: [50, 50] });
   syncLayers();
 }
 
@@ -375,6 +462,15 @@ function hideCompletedPathway() {
 }
 
 async function checkDestinationArrival() {
+  if (manualArrivalConfirmed) {
+    if (!hasArrivedAtDestination) {
+      hasArrivedAtDestination = true;
+      await revealCompletedPathway();
+    }
+    renderTripSummary();
+    return;
+  }
+
   if (!destination || !driverCoords) {
     hasArrivedAtDestination = false;
     hideCompletedPathway();
@@ -384,8 +480,10 @@ async function checkDestinationArrival() {
 
   const distMeters = getDistanceToDestinationMeters();
   if (distMeters !== null && distMeters <= ARRIVAL_THRESHOLD_METERS) {
-    hasArrivedAtDestination = true;
-    await revealCompletedPathway();
+    if (!hasArrivedAtDestination) {
+      hasArrivedAtDestination = true;
+      await revealCompletedPathway();
+    }
   } else {
     hasArrivedAtDestination = false;
     hideCompletedPathway();
@@ -394,6 +492,14 @@ async function checkDestinationArrival() {
   renderTripSummary();
 }
 
+window.confirmManualArrival = async function() {
+  manualArrivalConfirmed = true;
+  hasArrivedAtDestination = true;
+  saveTrail();
+  await revealCompletedPathway();
+  renderTripSummary();
+};
+
 // ===================================
 // 7. GPS MOVEMENT & DISTANCE CALCULATION
 // ===================================
@@ -401,15 +507,17 @@ async function checkDestinationArrival() {
 function recordGpsCoordinate(newPos) {
   if (!gpsTrail.length) {
     gpsTrail = [newPos];
+    saveTrail();
     return 0;
   }
 
   const prevPos = gpsTrail[gpsTrail.length - 1];
   const movedMeters = distanceBetween(prevPos, newPos);
 
-  if (movedMeters >= 2) {
+  if (movedMeters >= 5) {
     totalGpsDistanceMeters += movedMeters;
     gpsTrail.push(newPos);
+    saveTrail();
   }
 
   return movedMeters;
@@ -446,7 +554,7 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accura
     }
   }
 
-  if (movedMeters >= 1 || !hasFittedInitialView) {
+  if (!hasArrivedAtDestination && (movedMeters >= 1 || !hasFittedInitialView)) {
     map.panTo(pos, { animate: true });
   }
 
@@ -562,7 +670,10 @@ async function fetchDriverGpsFromSheet() {
 window.resetRoute = function() {
   totalGpsDistanceMeters = 0;
   hasArrivedAtDestination = false;
-  gpsTrail = driverCoords ? [[...driverCoords]] : [];
+  manualArrivalConfirmed = false;
+  gpsTrail = origin ? [origin] : [];
+  if (driverCoords) gpsTrail.push([...driverCoords]);
+  localStorage.removeItem(STORAGE_KEY);
   hideCompletedPathway();
   renderTripSummary();
   fitInitialMap();
@@ -574,6 +685,8 @@ window.resetRoute = function() {
 
 function initTracker() {
   const gpsStatusEl = document.getElementById("gpsStatus");
+
+  loadSavedTrail();
 
   if (origin) {
     loadingMarker = L.marker(origin)
@@ -602,7 +715,6 @@ function initTracker() {
     gpsStatusEl.style.color = "#555";
   }
 
-  // Runs even when startLiveDeviceGpsTracking() is commented out
   fetchDriverGpsFromSheet();
   setInterval(fetchDriverGpsFromSheet, SHEET_POLL_MS);
 }
