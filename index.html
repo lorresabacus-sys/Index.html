@@ -197,6 +197,15 @@ function getCoordinate(value) {
   return [parts[0], parts[1]];
 }
 
+// Parses optional URL ?trail=lat1,lng1;lat2,lng2;...
+function parseTrailParam(rawTrail) {
+  if (!rawTrail) return [];
+  return String(rawTrail)
+    .split(";")
+    .map(pair => getCoordinate(pair))
+    .filter(Boolean);
+}
+
 function resolveDriverEntry(rawIdentifier) {
   const cleaned = cleanIdentifier(rawIdentifier);
   if (!cleaned) {
@@ -223,12 +232,13 @@ const explicitDriverCoords = getCoordinate(params.get("v") || params.get("gps"))
 const rawTid = params.get("tid") || params.get("id") || params.get("driver") || DEFAULT_IDENTIFIER;
 const tripId = cleanIdentifier(params.get("trip") || params.get("tripid") || "default");
 const urlStatus = cleanIdentifier(params.get("status")).toLowerCase();
+const urlTrailPoints = parseTrailParam(params.get("trail"));
 
 const resolvedDriver = resolveDriverEntry(rawTid);
 const trackerId = resolvedDriver.id;
 const fallbackDriverCoords = resolvedDriver.entry ? resolvedDriver.entry.coords : null;
 
-let driverCoords = explicitDriverCoords || origin || fallbackDriverCoords || null;
+let driverCoords = explicitDriverCoords || fallbackDriverCoords || origin || null;
 
 let driverLabel = resolvedDriver.entry
   ? (resolvedDriver.entry.name + " (" + trackerId + ")")
@@ -295,15 +305,21 @@ function loadSavedTrail() {
         gpsTrail = parsed.trail;
         totalGpsDistanceMeters = Number(parsed.distance) || 0;
         if (parsed.manualArrived) manualArrivalConfirmed = true;
-        return;
       }
     }
   } catch (e) {}
 
-  if (origin) gpsTrail.push(origin);
-  if (driverCoords && (!origin || distanceBetween(origin, driverCoords) > 3)) {
+  if (urlTrailPoints.length > 0) {
+    urlTrailPoints.forEach(pt => recordGpsCoordinate(pt));
+  }
+
+  if (!gpsTrail.length && origin) {
+    gpsTrail.push(origin);
+  }
+  if (driverCoords && (!gpsTrail.length || distanceBetween(gpsTrail[gpsTrail.length - 1], driverCoords) >= 3)) {
     gpsTrail.push(driverCoords);
   }
+  saveTrail();
 }
 
 function saveTrail() {
