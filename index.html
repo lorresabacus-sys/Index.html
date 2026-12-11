@@ -85,7 +85,7 @@ html, body, #map {
   gap: 6px;
 }
 
-button, a.btn-link {
+button {
   padding: 6px 10px;
   border: none;
   border-radius: 5px;
@@ -94,11 +94,9 @@ button, a.btn-link {
   font-weight: bold;
   font-size: 12px;
   cursor: pointer;
-  text-decoration: none;
-  display: inline-block;
 }
 
-button:hover, a.btn-link:hover {
+button:hover {
   opacity: 0.9;
 }
 
@@ -108,10 +106,6 @@ button:hover, a.btn-link:hover {
 
 .btn-arrive {
   background: #16a34a;
-}
-
-.btn-traccar {
-  background: #0ea5e9;
 }
 
 .stats-box {
@@ -211,9 +205,6 @@ button:hover, a.btn-link:hover {
     <button type="button" class="btn-sec" onclick="resetRoute()" id="resetBtn">
       Reset
     </button>
-    <a id="traccarLinkBtn" class="btn-link btn-traccar" href="#" target="_blank" rel="noopener" style="display:none;">
-      Demo Traccar Replay
-    </a>
   </div>
 </div>
 
@@ -223,13 +214,12 @@ button:hover, a.btn-link:hover {
 
 <script>
 const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxVKcio3bukWqtdWK1VYK6axOvzXe-BpJ6yx17xCAQMgIJEREY1MJzlMVYAduiR92KtSQ/exec";
-const DEMO_TRACCAR_BASE = "https://demo.traccar.org/replay";
 const SHEET_POLL_MS = 5000;
 const ENABLE_MOBILE_GPS_UPLOAD = true;
 
 const DRIVER_LOOKUP_BY_ID = {
-  "81576382": { name: "Ronie Nuenay", coords: [10.326767, 123.933319], deviceId: "102734" },
-  "79934222": { name: "Christian Isidro", coords: [9.97286, 122.82371], deviceId: "" }
+  "81576382": { name: "Ronie Nuenay", coords: [10.326767, 123.933319] },
+  "79934222": { name: "Christian Isidro", coords: [9.97286, 122.82371] }
 };
 
 const ARRIVAL_THRESHOLD_METERS = 200;
@@ -278,36 +268,6 @@ function parseTrailParam(rawTrail) {
     .filter(Boolean);
 }
 
-function buildTraccarReplayUrl(devId, dateStr) {
-  if (!devId) return "";
-  let y, m, d;
-  const sMatch = String(dateStr || "").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  const dMatch = String(dateStr || "").match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  if (sMatch) {
-    m = Number(sMatch[1]);
-    d = Number(sMatch[2]);
-    y = Number(sMatch[3]);
-  } else if (dMatch) {
-    y = Number(dMatch[1]);
-    m = Number(dMatch[2]);
-    d = Number(dMatch[3]);
-  } else {
-    const now = new Date();
-    y = now.getFullYear();
-    m = now.getMonth() + 1;
-    d = now.getDate();
-  }
-  // Previous day 16:00:00Z to current day 15:59:59.999Z (matches +08:00 full day window)
-  const startUtc = new Date(Date.UTC(y, m - 1, d - 1, 16, 0, 0, 0)).toISOString();
-  const endUtc = new Date(Date.UTC(y, m - 1, d, 15, 59, 59, 999)).toISOString();
-  return (
-    DEMO_TRACCAR_BASE +
-    "?deviceId=" + encodeURIComponent(devId) +
-    "&period=day&from=" + encodeURIComponent(startUtc) +
-    "&to=" + encodeURIComponent(endUtc)
-  );
-}
-
 const rawOriginParam = params.get("o") || params.get("origin");
 const rawDestParam = params.get("d") || params.get("dest");
 let origin = getCoordinate(rawOriginParam);
@@ -316,7 +276,6 @@ let destination = getCoordinate(rawDestParam);
 const explicitDriverCoords = getCoordinate(params.get("v") || params.get("gps"));
 const trackerId = cleanText(params.get("tid") || params.get("uid") || params.get("id") || "");
 const tripId = cleanText(params.get("trip") || params.get("tripid") || "default");
-let traccarDeviceId = cleanText(params.get("deviceId") || "");
 let tripStatus = cleanLabel(params.get("status") || "");
 let urlTrailPoints = parseTrailParam(params.get("trail"));
 
@@ -328,10 +287,6 @@ let deliveryLabel = cleanLabel(params.get("destName") || (!destination ? rawDest
 let clientName = cleanLabel(params.get("client") || "");
 
 const lookupInfo = trackerId && DRIVER_LOOKUP_BY_ID[trackerId] ? DRIVER_LOOKUP_BY_ID[trackerId] : null;
-if (!traccarDeviceId && lookupInfo && lookupInfo.deviceId) {
-  traccarDeviceId = lookupInfo.deviceId;
-}
-
 let driverNameOnly = cleanLabel(params.get("driverName") || params.get("driver") || (lookupInfo ? lookupInfo.name : trackerId || "Driver"));
 let driverLabel = trackerId ? (driverNameOnly + " (" + trackerId + ")") : driverNameOnly;
 let driverCoords = explicitDriverCoords || origin || (lookupInfo ? lookupInfo.coords : null);
@@ -415,15 +370,6 @@ function renderTripHeader() {
 
   document.getElementById("tripSub").innerHTML =
     metaParts.length ? metaParts.join("<br>") : "Trip link opened (no extra sheet metadata passed)";
-
-  const tBtn = document.getElementById("traccarLinkBtn");
-  const tUrl = buildTraccarReplayUrl(traccarDeviceId, tripDate);
-  if (tBtn && tUrl) {
-    tBtn.href = tUrl;
-    tBtn.style.display = "inline-block";
-  } else if (tBtn) {
-    tBtn.style.display = "none";
-  }
 }
 
 function distanceBetween(a, b) {
@@ -551,6 +497,7 @@ function syncLayers() {
   if (driverMarker && map.hasLayer(driverMarker)) driverMarker.setZIndexOffset(800);
 }
 
+// Builds pathway from start (origin) to destination
 async function buildDeliveryRoadHistory() {
   if (replayHistoryPoints.length >= 2) {
     return replayHistoryPoints;
@@ -880,9 +827,6 @@ async function applySheetTripMetadata(data) {
   }
   if (!params.get("destName") && (data.destName || data.deliveryPoint)) {
     deliveryLabel = cleanLabel(data.destName || data.deliveryPoint);
-  }
-  if (!params.get("deviceId") && data.deviceId) {
-    traccarDeviceId = cleanText(data.deviceId);
   }
   if (!params.get("status") && data.status) {
     tripStatus = cleanLabel(data.status);
