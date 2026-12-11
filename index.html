@@ -178,7 +178,7 @@ button:hover {
   </div>
 
   <div id="driverTitle" class="driver-title">Loading Driver...</div>
-  <div id="tripSub" class="trip-sub">Syncing trip details from Google Sheet...</div>
+  <div id="tripSub" class="trip-sub">Syncing trip details from Google Sheet / Traccar...</div>
 
   <div class="slider-row">
     <input type="range" id="replaySlider" min="0" max="0" value="0" oninput="scrubReplay(this.value)">
@@ -195,7 +195,7 @@ button:hover {
   </div>
 
   <div id="status" class="stats-box">Loading route history...</div>
-  <div id="gpsStatus" class="small-note">Waiting for Mobile/Sheet GPS...</div>
+  <div id="gpsStatus" class="small-note">Waiting for Mobile/Sheet/Traccar GPS...</div>
   <div id="coordsInfo" class="small-note">Coords: waiting...</div>
 
   <div class="transport-row" style="justify-content:flex-start; flex-wrap:wrap; margin-top:10px;">
@@ -214,6 +214,8 @@ button:hover {
 
 <script>
 const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxVKcio3bukWqtdWK1VYK6axOvzXe-BpJ6yx17xCAQMgIJEREY1MJzlMVYAduiR92KtSQ/exec";
+// Set your Traccar Server URL here (e.g., "http://127.0.0.1:8082" or your Tailscale/public Traccar URL)
+const TRACCAR_SERVER_URL = "";
 const SHEET_POLL_MS = 5000;
 const ENABLE_MOBILE_GPS_UPLOAD = true;
 
@@ -271,6 +273,34 @@ function parseTrailParam(rawTrail) {
     .filter(Boolean);
 }
 
+// Converts date strings like "12/11/2026" or "2026-12-11" into full-day ISO range for Traccar /api/positions
+function getDayIsoRange(dateStr) {
+  const clean = cleanLabel(dateStr);
+  let year, month, day;
+
+  const slashMatch = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  const dashMatch = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+
+  if (slashMatch) {
+    month = Number(slashMatch[1]);
+    day = Number(slashMatch[2]);
+    year = Number(slashMatch[3]);
+  } else if (dashMatch) {
+    year = Number(dashMatch[1]);
+    month = Number(dashMatch[2]);
+    day = Number(dashMatch[3]);
+  } else {
+    const now = new Date();
+    year = now.getFullYear();
+    month = now.getMonth() + 1;
+    day = now.getDate();
+  }
+
+  const fromDate = new Date(year, month - 1, day, 0, 0, 0);
+  const toDate = new Date(year, month - 1, day, 23, 59, 59);
+  return { from: fromDate.toISOString(), to: toDate.toISOString() };
+}
+
 const rawOriginParam = params.get("o") || params.get("origin");
 const rawDestParam = params.get("d") || params.get("dest");
 let origin = getCoordinate(rawOriginParam);
@@ -295,7 +325,7 @@ let driverLabel = trackerId ? (driverNameOnly + " (" + trackerId + ")") : driver
 let driverCoords = explicitDriverCoords || (lookupInfo ? lookupInfo.coords : null) || origin;
 
 function getStorageKey() {
-  return "fleet_sheet_trip_v2_" + (trackerId || "none") + "_" + (tripId || "default") + "_" + (tripDate || "nodate").replace(/[\/\s]+/g, "-");
+  return "fleet_traccar_trip_" + (trackerId || "none") + "_" + (tripId || "default") + "_" + (tripDate || "nodate").replace(/[\/\s]+/g, "-");
 }
 
 const redDestinationIcon = L.divIcon({
@@ -344,6 +374,7 @@ let pathwayLine = null;
 
 let deliveryTrail = [];
 let replayHistoryPoints = [];
+let replayTimestamps = [];
 let deliveryDistanceMeters = 0;
 let isDeliveryLocked = false;
 let hasArrivedAtDestination = false;
@@ -370,7 +401,7 @@ function renderTripHeader() {
   if (deliveryLabel) metaParts.push("<b>Delivery:</b> " + deliveryLabel);
 
   document.getElementById("tripSub").innerHTML =
-    metaParts.length ? metaParts.join("<br>") : "Waiting for Google Sheet trip record...";
+    metaParts.length ? metaParts.join("<br>") : "Waiting for Google Sheet / Traccar trip record...";
 }
 
 function distanceBetween(a, b) {
@@ -416,11 +447,14 @@ function loadSavedState() {
       if (Array.isArray(parsed.replayPoints) && parsed.replayPoints.length >= 2) {
         replayHistoryPoints = parsed.replayPoints;
       }
+      if (Array.isArray(parsed.replayTimes)) {
+        replayTimestamps = parsed.replayTimes;
+      }
       if (parsed.locked) {
         isDeliveryLocked = true;
         hasArrivedAtDestination = true;
       }
-      deliveryDistanceMeters = Number(parsed.distance) || computePathDistanceMeters(deliveryTrail);
+      deliveryDistanceMeters = Number(parsed.distance) || computePathDistanceMeters(replayHistoryPoints.length >= 2 ? replayHistoryPoints : deliveryTrail);
     }
   } catch (e) {}
 
@@ -436,7 +470,7 @@ function loadSavedState() {
     recordDeliveryCoordinate(driverCoords);
   }
 
-  deliveryDistanceMeters = computePathDistanceMeters(deliveryTrail);
+  deliveryDistanceMeters = computePathDistanceMeters(replayHistoryPoints.length >= 2 ? replayHistoryPoints : deliveryTrail);
   saveState();
 }
 
@@ -445,6 +479,7 @@ function saveState() {
     localStorage.setItem(getStorageKey(), JSON.stringify({
       trail: deliveryTrail,
       replayPoints: replayHistoryPoints,
+      replayTimes: replayTimestamps,
       distance: deliveryDistanceMeters,
       locked: isDeliveryLocked
     }));
@@ -471,7 +506,7 @@ function renderTripSummary() {
     const kmToShow = (deliveryDistanceMeters / 1000).toFixed(2);
     lines.push("Status: <b style='color:#4ade80;'>" + (tripStatus || "Completed") + " (Pathway Locked)</b>");
     lines.push("Total Distance Travelled: <b>" + kmToShow + " km</b>");
-    lines.push("Pathway: <b>Loading &rarr; Destination" + (tripDate ? " (" + tripDate + ")" : "") + "</b>");
+    lines.push("Pathway: <b>Exact GPS Trail" + (tripDate ? " (" + tripDate + ")" : "") + "</b>");
   } else {
     lines.push("Status: " + (tripStatus || "On-Going"));
     if (destination && driverCoords) {
@@ -498,40 +533,84 @@ function syncLayers() {
   if (driverMarker && map.hasLayer(driverMarker)) driverMarker.setZIndexOffset(800);
 }
 
-// Builds road pathway strictly from Loading Point (origin) to Delivery Point (destination)
+// Fetches exact historical GPS positions from Traccar /api/positions for the trip date
+async function fetchTraccarPositionsHistory() {
+  if (!TRACCAR_SERVER_URL || !trackerId) return false;
+
+  const baseUrl = TRACCAR_SERVER_URL.replace(/\/+$/, "");
+  const { from, to } = getDayIsoRange(tripDate);
+
+  try {
+    const devRes = await fetch(baseUrl + "/api/devices?all=true", { credentials: "include" });
+    if (!devRes.ok) return false;
+    const devices = await devRes.json();
+    const matched = Array.isArray(devices)
+      ? devices.find(d => String(d.uniqueId) === trackerId || String(d.id) === trackerId)
+      : null;
+
+    if (!matched) return false;
+
+    const posUrl =
+      baseUrl +
+      "/api/positions?deviceId=" + encodeURIComponent(matched.id) +
+      "&from=" + encodeURIComponent(from) +
+      "&to=" + encodeURIComponent(to);
+
+    const posRes = await fetch(posUrl, { credentials: "include" });
+    if (!posRes.ok) return false;
+    const positions = await posRes.json();
+
+    if (Array.isArray(positions) && positions.length >= 2) {
+      const pts = [];
+      const times = [];
+      positions.forEach(p => {
+        const lat = Number(p.latitude);
+        const lng = Number(p.longitude);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+          pts.push([lat, lng]);
+          times.push(p.fixTime ? new Date(p.fixTime).toLocaleTimeString() : (tripTime || "--:--:--"));
+        }
+      });
+
+      if (pts.length >= 2) {
+        replayHistoryPoints = pts;
+        replayTimestamps = times;
+        deliveryDistanceMeters = computePathDistanceMeters(pts);
+        saveState();
+        return true;
+      }
+    }
+  } catch (e) {}
+
+  return false;
+}
+
 async function buildDeliveryRoadHistory() {
+  const loadedFromTraccar = await fetchTraccarPositionsHistory();
+  if (loadedFromTraccar && replayHistoryPoints.length >= 2) {
+    return replayHistoryPoints;
+  }
+
   if (replayHistoryPoints.length >= 2) {
+    return replayHistoryPoints;
+  }
+
+  if (deliveryTrail.length >= 3) {
+    replayHistoryPoints = [...deliveryTrail];
+    deliveryDistanceMeters = computePathDistanceMeters(replayHistoryPoints);
+    saveState();
     return replayHistoryPoints;
   }
 
   const waypoints = [];
   if (origin) waypoints.push(origin);
-
-  // Include intermediate recorded points only if they lie reasonably between origin and destination
-  deliveryTrail.forEach(pt => {
-    if (!origin || !destination) return;
-    const distFromOrigin = distanceBetween(origin, pt);
-    const distToDest = distanceBetween(pt, destination);
-    const totalLeg = Math.max(distanceBetween(origin, destination), 500);
-    if (distFromOrigin > 30 && distToDest > 30 && (distFromOrigin + distToDest) <= totalLeg * 1.6) {
-      if (!waypoints.length || distanceBetween(waypoints[waypoints.length - 1], pt) >= 50) {
-        waypoints.push(pt);
-      }
-    }
-  });
-
-  if (destination) {
-    if (!waypoints.length || distanceBetween(waypoints[waypoints.length - 1], destination) >= 10) {
-      waypoints.push(destination);
-    }
+  if (destination && (!origin || distanceBetween(origin, destination) >= 10)) {
+    waypoints.push(destination);
   }
 
   if (waypoints.length < 2) return waypoints;
 
-  const step = Math.max(1, Math.floor(waypoints.length / 20));
-  const sampled = waypoints.filter((_, idx) => idx === 0 || idx === waypoints.length - 1 || idx % step === 0);
-  const coordString = sampled.map(pt => pt[1] + "," + pt[0]).join(";");
-
+  const coordString = waypoints.map(pt => pt[1] + "," + pt[0]).join(";");
   try {
     const res = await fetch(
       "https://router.project-osrm.org/route/v1/driving/" + coordString + "?overview=full&geometries=geojson"
@@ -563,6 +642,9 @@ function syncReplaySlider(points = replayHistoryPoints) {
     slider.value = String(maxIdx);
   }
   counter.textContent = (points.length ? (Number(slider.value) + 1) : 0) + " / " + points.length;
+  if (replayTimestamps[Number(slider.value)]) {
+    document.getElementById("replayClock").textContent = replayTimestamps[Number(slider.value)];
+  }
 }
 
 window.scrubReplay = function(val) {
@@ -576,6 +658,9 @@ window.scrubReplay = function(val) {
     driverMarker.setLatLng(replayHistoryPoints[idx]);
   }
   document.getElementById("replayCounter").textContent = (idx + 1) + " / " + replayHistoryPoints.length;
+  if (replayTimestamps[idx]) {
+    document.getElementById("replayClock").textContent = replayTimestamps[idx];
+  }
 };
 
 window.stepReplay = function(delta) {
@@ -600,7 +685,7 @@ window.toggleReplay = function() {
   btn.textContent = "Pause";
   let idx = Number(slider.value) >= replayHistoryPoints.length - 1 ? 0 : Number(slider.value);
   replayTimer = setInterval(() => {
-    idx += 2;
+    idx += 1;
     if (idx >= replayHistoryPoints.length) {
       slider.value = String(replayHistoryPoints.length - 1);
       window.scrubReplay(replayHistoryPoints.length - 1);
@@ -611,7 +696,7 @@ window.toggleReplay = function() {
     }
     slider.value = String(idx);
     window.scrubReplay(idx);
-  }, 50);
+  }, 60);
 };
 
 async function revealCompletedPathway() {
@@ -728,7 +813,7 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accura
   }
 
   document.getElementById("coordsInfo").textContent =
-    label + ": " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6) + " (" + deliveryTrail.length + " pts)";
+    label + ": " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6) + " (" + (replayHistoryPoints.length || deliveryTrail.length) + " pts)";
 
   if (moveNote) {
     document.getElementById("gpsStatus").textContent = moveNote;
@@ -919,6 +1004,7 @@ window.resetRoute = function() {
   hasArrivedAtDestination = false;
   isDeliveryLocked = false;
   replayHistoryPoints = [];
+  replayTimestamps = [];
   deliveryTrail = origin ? [origin] : [];
   localStorage.removeItem(getStorageKey());
   hideCompletedPathway();
@@ -952,7 +1038,7 @@ async function initTracker() {
   if (ENABLE_MOBILE_GPS_UPLOAD && isMobilePhoneDevice()) {
     startLiveDeviceGpsTracking();
   } else {
-    gpsStatusEl.textContent = "Management View • Syncing Google Sheet...";
+    gpsStatusEl.textContent = "Management View • Syncing Google Sheet / Traccar...";
     gpsStatusEl.style.color = "#a1a1aa";
   }
 
