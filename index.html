@@ -24,13 +24,23 @@ html, body, #map {
   background: white;
   padding: 14px;
   border-radius: 9px;
-  width: 325px;
+  width: 335px;
   max-width: calc(100vw - 24px);
-  box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+  box-shadow: 0 2px 10px rgba(0,0,0,0.22);
 }
 
 #panel b {
   font-size: 17px;
+}
+
+.trip-meta {
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: #f4f6f9;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #222;
+  line-height: 1.45;
 }
 
 #status {
@@ -152,6 +162,7 @@ button:hover {
 
 <div id="panel">
   <b>Fleet Route Tracker</b>
+  <div id="tripMeta" class="trip-meta"></div>
   <div id="status">Loading trip data...</div>
   <div id="gpsStatus">Waiting for Mobile GPS...</div>
   <div id="coordsInfo">Mobile GPS: waiting for coordinates...</div>
@@ -191,7 +202,7 @@ const DRIVER_COORDS_BY_ID = {
   "87301583": { name: "Joe Mar Ramones", coords: [10.32666, 123.93308], area: "Cebu" }
 };
 
-const DEFAULT_IDENTIFIER = "79934222";
+const DEFAULT_IDENTIFIER = "87301563";
 const ARRIVAL_THRESHOLD_METERS = 200;
 const params = new URLSearchParams(window.location.search);
 
@@ -242,20 +253,24 @@ const origin = getCoordinate(params.get("o"));
 const destination = getCoordinate(params.get("d"));
 const explicitDriverCoords = getCoordinate(params.get("v") || params.get("gps"));
 const rawTid = params.get("tid") || params.get("id") || params.get("driver") || DEFAULT_IDENTIFIER;
-const tripId = cleanIdentifier(params.get("trip") || params.get("tripid") || "default");
+const tripId = cleanIdentifier(params.get("trip") || params.get("tripid") || "12-08-2026");
 const urlStatus = cleanIdentifier(params.get("status")).toLowerCase();
 const urlTrailPoints = parseTrailParam(params.get("trail"));
+
+const tripDate = cleanIdentifier(params.get("date")) || "12/8/2026";
+const tripTime = cleanIdentifier(params.get("time")) || "7:33:46 AM";
+const truckPlate = cleanIdentifier(params.get("plate")) || "TEST 123";
+const deliveryLabel = cleanIdentifier(params.get("destName")) || "Mantawi Dr, Mandaue, 6014 Cebu";
 
 const resolvedDriver = resolveDriverEntry(rawTid);
 const trackerId = resolvedDriver.id;
 const fallbackDriverCoords = resolvedDriver.entry ? resolvedDriver.entry.coords : null;
 
 let driverCoords = explicitDriverCoords || fallbackDriverCoords || origin || null;
-let driverLabel = resolvedDriver.entry
-  ? (resolvedDriver.entry.name + " (" + trackerId + ")")
-  : (cleanIdentifier(rawTid) + " (" + trackerId + ")");
+const driverNameOnly = cleanIdentifier(params.get("driverName")) || (resolvedDriver.entry ? resolvedDriver.entry.name : cleanIdentifier(rawTid));
+let driverLabel = driverNameOnly + " (" + trackerId + ")";
 
-const STORAGE_KEY = "fleet_exact_trail_" + trackerId + "_" + tripId;
+const STORAGE_KEY = "fleet_exact_trail_" + trackerId + "_" + tripId + "_" + tripDate.replace(/\//g, "-");
 
 const redDestinationIcon = L.divIcon({
   className: "red-pin-wrapper",
@@ -308,6 +323,13 @@ let manualArrivalConfirmed = (urlStatus === "completed" || urlStatus === "arrive
 let hasFittedInitialView = false;
 let replayTimer = null;
 let isReplaying = false;
+
+function renderTripMeta() {
+  document.getElementById("tripMeta").innerHTML =
+    "<b>Driver:</b> " + driverNameOnly + " &bull; <b>Plate:</b> " + truckPlate + "<br>" +
+    "<b>Date &amp; Time:</b> " + tripDate + " (" + tripTime + ")<br>" +
+    "<b>Delivery:</b> " + deliveryLabel;
+}
 
 function distanceBetween(a, b) {
   return map.distance(L.latLng(a[0], a[1]), L.latLng(b[0], b[1]));
@@ -385,7 +407,7 @@ function renderTripSummary() {
   if (hasArrivedAtDestination) {
     lines.push("Status: <b style='color:#188038;'>Arrived at Destination</b>");
   } else {
-    lines.push("Status: In Transit (GPS tracking)");
+    lines.push("Status: " + (urlStatus ? urlStatus.toUpperCase() : "On-Going (GPS tracking)"));
   }
 
   lines.push("Total Distance Travelled (GPS): " + traveledKm + " km");
@@ -565,6 +587,7 @@ async function pushMobileGpsToSheet(lat, lng, accuracy) {
       "?action=log" +
       "&id=" + encodeURIComponent(trackerId) +
       "&trip=" + encodeURIComponent(tripId) +
+      "&date=" + encodeURIComponent(tripDate) +
       "&lat=" + encodeURIComponent(lat) +
       "&lng=" + encodeURIComponent(lng) +
       "&acc=" + encodeURIComponent(Math.round(accuracy || 0)) +
@@ -611,7 +634,12 @@ async function fetchDriverGpsFromSheet() {
   const timeoutId = setTimeout(() => controller.abort(), 10000);
 
   try {
-    const url = APPS_SCRIPT_URL + "?id=" + encodeURIComponent(trackerId) + "&trip=" + encodeURIComponent(tripId) + "&_t=" + Date.now();
+    const url =
+      APPS_SCRIPT_URL +
+      "?id=" + encodeURIComponent(trackerId) +
+      "&trip=" + encodeURIComponent(tripId) +
+      "&date=" + encodeURIComponent(tripDate) +
+      "&_t=" + Date.now();
     const res = await fetch(url, { signal: controller.signal });
     const data = await res.json();
 
@@ -665,13 +693,14 @@ window.resetRoute = function() {
 
 function initTracker() {
   const gpsStatusEl = document.getElementById("gpsStatus");
+  renderTripMeta();
   loadSavedTrail();
 
   if (origin) {
     loadingMarker = L.marker(origin).addTo(map).bindPopup("Loading Point");
   }
   if (destination) {
-    deliveryMarker = L.marker(destination, { icon: redDestinationIcon }).addTo(map).bindPopup("Delivery Point (Destination)");
+    deliveryMarker = L.marker(destination, { icon: redDestinationIcon }).addTo(map).bindPopup("Delivery Point: " + deliveryLabel);
   }
   if (driverCoords) {
     updateDriverMarker(driverCoords[0], driverCoords[1], driverLabel);
