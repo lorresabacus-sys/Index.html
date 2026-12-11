@@ -24,7 +24,8 @@ html, body, #map {
   background: white;
   padding: 14px;
   border-radius: 9px;
-  width: 315px;
+  width: 325px;
+  max-width: calc(100vw - 24px);
   box-shadow: 0 2px 10px rgba(0,0,0,0.2);
 }
 
@@ -52,6 +53,24 @@ html, body, #map {
   color: #555;
   word-break: break-all;
   line-height: 1.35;
+}
+
+.replay-box {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #e5e7eb;
+  font-size: 12px;
+}
+
+.replay-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+#replaySlider {
+  flex: 1;
 }
 
 .btn-group {
@@ -84,7 +103,6 @@ button:hover {
   background: #666;
 }
 
-/* Red Pin for Destination Point */
 .red-pin-wrapper {
   background: transparent;
   border: none;
@@ -113,7 +131,6 @@ button:hover {
   transform: translate(-50%, -50%);
 }
 
-/* Google Maps-style Live GPS Blue Dot for Driver */
 .gmaps-gps-wrapper {
   background: transparent;
   border: none;
@@ -138,11 +155,20 @@ button:hover {
   <div id="status">Loading trip data...</div>
   <div id="gpsStatus">Waiting for Mobile GPS...</div>
   <div id="coordsInfo">Mobile GPS: waiting for coordinates...</div>
+
+  <div class="replay-box">
+    <div>Replay Trail: <span id="replayLabel">0 / 0</span></div>
+    <div class="replay-controls">
+      <button type="button" onclick="toggleReplay()" id="replayBtn">Play</button>
+      <input type="range" id="replaySlider" min="0" max="0" value="0" oninput="scrubReplay(this.value)">
+    </div>
+  </div>
+
   <div class="btn-group">
-    <button onclick="confirmManualArrival()" id="arriveBtn" title="For management use only">
+    <button type="button" onclick="confirmManualArrival()" id="arriveBtn" title="For management use only">
       Confirm Arrival (Mgmt)
     </button>
-    <button onclick="resetRoute()" id="resetBtn">
+    <button type="button" onclick="resetRoute()" id="resetBtn">
       Reset
     </button>
   </div>
@@ -153,15 +179,8 @@ button:hover {
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
 <script>
-
-// ===================================
-// 1. IDENTIFIERS & COORDINATES
-// ===================================
-
 const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxVKcio3bukWqtdWK1VYK6axOvzXe-BpJ6yx17xCAQMgIJEREY1MJzlMVYAduiR92KtSQ/exec";
 const SHEET_POLL_MS = 5000;
-
-// Enable ONLY on mobile phone when recording phone GPS; PC is never used as GPS
 const ENABLE_MOBILE_GPS_UPLOAD = true;
 
 const DRIVER_COORDS_BY_ID = {
@@ -182,10 +201,8 @@ function cleanIdentifier(value) {
 
 function getCoordinate(value) {
   if (!value) return null;
-
   const cleanedStr = String(value).replace(/°/g, "").trim();
   const parts = cleanedStr.split(",").map(Number);
-
   if (
     parts.length !== 2 ||
     !Number.isFinite(parts[0]) ||
@@ -193,11 +210,9 @@ function getCoordinate(value) {
     Math.abs(parts[0]) > 90 ||
     Math.abs(parts[1]) > 180
   ) return null;
-
   return [parts[0], parts[1]];
 }
 
-// Parses optional URL ?trail=lat1,lng1;lat2,lng2;...
 function parseTrailParam(rawTrail) {
   if (!rawTrail) return [];
   return String(rawTrail)
@@ -211,18 +226,15 @@ function resolveDriverEntry(rawIdentifier) {
   if (!cleaned) {
     return { id: DEFAULT_IDENTIFIER, entry: DRIVER_COORDS_BY_ID[DEFAULT_IDENTIFIER] };
   }
-
   if (DRIVER_COORDS_BY_ID[cleaned]) {
     return { id: cleaned, entry: DRIVER_COORDS_BY_ID[cleaned] };
   }
-
   const lower = cleaned.toLowerCase();
   for (const [id, info] of Object.entries(DRIVER_COORDS_BY_ID)) {
     if (info.name.toLowerCase() === lower || info.name.toLowerCase().includes(lower)) {
       return { id, entry: info };
     }
   }
-
   return { id: cleaned, entry: null };
 }
 
@@ -239,16 +251,11 @@ const trackerId = resolvedDriver.id;
 const fallbackDriverCoords = resolvedDriver.entry ? resolvedDriver.entry.coords : null;
 
 let driverCoords = explicitDriverCoords || fallbackDriverCoords || origin || null;
-
 let driverLabel = resolvedDriver.entry
   ? (resolvedDriver.entry.name + " (" + trackerId + ")")
   : (cleanIdentifier(rawTid) + " (" + trackerId + ")");
 
 const STORAGE_KEY = "fleet_exact_trail_" + trackerId + "_" + tripId;
-
-// ===================================
-// 2. CUSTOM ICONS
-// ===================================
 
 const redDestinationIcon = L.divIcon({
   className: "red-pin-wrapper",
@@ -266,35 +273,61 @@ const googleMapsBlueGpsIcon = L.divIcon({
   popupAnchor: [0, -10]
 });
 
-// ===================================
-// 3. INITIALIZE MAP
-// ===================================
-
-const map = L.map("map").setView(driverCoords || destination || [10.32666, 123.93308], 15);
-
-L.tileLayer(
+const streetLayer = L.tileLayer(
   "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-  {
-    maxZoom: 19,
-    attribution: '&copy; OpenStreetMap contributors'
-  }
-).addTo(map);
+  { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }
+);
 
-// ===================================
-// 4. STATE VARIABLES & STORAGE
-// ===================================
+const satelliteLayer = L.tileLayer(
+  "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+  { maxZoom: 19, attribution: "Tiles &copy; Esri" }
+);
+
+const map = L.map("map", {
+  center: driverCoords || destination || [10.32666, 123.93308],
+  zoom: 15,
+  layers: [satelliteLayer]
+});
+
+L.control.layers(
+  { "Satellite": satelliteLayer, "Street Map": streetLayer },
+  null,
+  { position: "topright" }
+).addTo(map);
 
 let loadingMarker = null;
 let deliveryMarker = null;
 let driverMarker = null;
 let accuracyCircle = null;
-let completedPathwayLine = null;
+let pathwayLine = null;
 
 let gpsTrail = [];
 let totalGpsDistanceMeters = 0;
 let hasArrivedAtDestination = false;
 let manualArrivalConfirmed = (urlStatus === "completed" || urlStatus === "arrived");
 let hasFittedInitialView = false;
+let replayTimer = null;
+let isReplaying = false;
+
+function distanceBetween(a, b) {
+  return map.distance(L.latLng(a[0], a[1]), L.latLng(b[0], b[1]));
+}
+
+function recordGpsCoordinate(newPos) {
+  if (!gpsTrail.length) {
+    gpsTrail = [newPos];
+    saveTrail();
+    return 0;
+  }
+  const prevPos = gpsTrail[gpsTrail.length - 1];
+  const movedMeters = distanceBetween(prevPos, newPos);
+  if (movedMeters >= 3) {
+    totalGpsDistanceMeters += movedMeters;
+    gpsTrail.push(newPos);
+    saveTrail();
+  }
+  return movedMeters;
+}
 
 function loadSavedTrail() {
   try {
@@ -312,7 +345,6 @@ function loadSavedTrail() {
   if (urlTrailPoints.length > 0) {
     urlTrailPoints.forEach(pt => recordGpsCoordinate(pt));
   }
-
   if (!gpsTrail.length && origin) {
     gpsTrail.push(origin);
   }
@@ -320,6 +352,7 @@ function loadSavedTrail() {
     gpsTrail.push(driverCoords);
   }
   saveTrail();
+  syncReplaySlider();
 }
 
 function saveTrail() {
@@ -332,22 +365,11 @@ function saveTrail() {
   } catch (e) {}
 }
 
-// ===================================
-// 5. HELPERS & STATUS RENDERING
-// ===================================
-
 function isMobilePhoneDevice() {
   const ua = navigator.userAgent || "";
   const isTouchPhone = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
   const isSmallScreen = window.matchMedia && window.matchMedia("(max-width: 768px)").matches;
   return isTouchPhone || isSmallScreen;
-}
-
-function distanceBetween(a, b) {
-  return map.distance(
-    L.latLng(a[0], a[1]),
-    L.latLng(b[0], b[1])
-  );
 }
 
 function getDistanceToDestinationMeters() {
@@ -362,145 +384,119 @@ function renderTripSummary() {
 
   if (hasArrivedAtDestination) {
     lines.push("Status: <b style='color:#188038;'>Arrived at Destination</b>");
-    lines.push("Total Distance Travelled (GPS): " + traveledKm + " km");
-    lines.push("Pathway: <b style='color:#1976D2;'>Shown (exact GPS trail)</b>");
-    if (arriveBtn) {
-      arriveBtn.textContent = "Confirmed by Mgmt ✓";
-      arriveBtn.disabled = true;
-      arriveBtn.style.opacity = "0.65";
-    }
   } else {
-    lines.push("Status: In Transit (Mobile GPS tracking)");
-    lines.push("Total Distance Travelled (GPS): " + traveledKm + " km");
-    if (destination && driverCoords) {
-      const distToDestKm = (getDistanceToDestinationMeters() / 1000).toFixed(2);
-      lines.push("Direct GPS to Destination: " + distToDestKm + " km");
-    } else if (!destination) {
-      lines.push("Destination (d): waiting for coordinate");
-    }
-    lines.push("Pathway: Appears upon arrival at destination");
-    if (arriveBtn) {
-      arriveBtn.textContent = "Confirm Arrival (Mgmt)";
-      arriveBtn.disabled = false;
-      arriveBtn.style.opacity = "1";
-    }
+    lines.push("Status: In Transit (GPS tracking)");
+  }
+
+  lines.push("Total Distance Travelled (GPS): " + traveledKm + " km");
+
+  if (destination && driverCoords) {
+    const distToDestKm = (getDistanceToDestinationMeters() / 1000).toFixed(2);
+    lines.push("Direct GPS to Destination: " + distToDestKm + " km");
+  }
+
+  lines.push("Recorded Trail Points: " + gpsTrail.length);
+
+  if (arriveBtn) {
+    arriveBtn.textContent = hasArrivedAtDestination ? "Confirmed by Mgmt ✓" : "Confirm Arrival (Mgmt)";
+    arriveBtn.disabled = hasArrivedAtDestination;
+    arriveBtn.style.opacity = hasArrivedAtDestination ? "0.65" : "1";
   }
 
   document.getElementById("status").innerHTML = lines.join("<br>");
 }
 
 function syncLayers() {
-  if (completedPathwayLine && map.hasLayer(completedPathwayLine)) {
-    completedPathwayLine.bringToFront();
-  }
-  if (loadingMarker && map.hasLayer(loadingMarker)) {
-    loadingMarker.setZIndexOffset(300);
-  }
-  if (deliveryMarker && map.hasLayer(deliveryMarker)) {
-    deliveryMarker.setZIndexOffset(400);
-  }
-  if (driverMarker && map.hasLayer(driverMarker)) {
-    driverMarker.setZIndexOffset(800);
-  }
+  if (pathwayLine && map.hasLayer(pathwayLine)) pathwayLine.bringToFront();
+  if (loadingMarker && map.hasLayer(loadingMarker)) loadingMarker.setZIndexOffset(300);
+  if (deliveryMarker && map.hasLayer(deliveryMarker)) deliveryMarker.setZIndexOffset(400);
+  if (driverMarker && map.hasLayer(driverMarker)) driverMarker.setZIndexOffset(800);
 }
 
-// ===================================
-// 6. EXACT PATHWAY UPON ARRIVAL
-// ===================================
-
-function revealCompletedPathway() {
-  const exactPoints = [...gpsTrail];
-  if (exactPoints.length < 2) return;
-
-  if (!completedPathwayLine) {
-    completedPathwayLine = L.polyline(exactPoints, {
+function updateTrailPolyline(pointsToShow = gpsTrail) {
+  if (!Array.isArray(pointsToShow) || pointsToShow.length < 2) return;
+  if (!pathwayLine) {
+    pathwayLine = L.polyline(pointsToShow, {
       color: "#1976D2",
       weight: 5,
       opacity: 0.95
     }).addTo(map);
   } else {
-    completedPathwayLine.setLatLngs(exactPoints);
-    if (!map.hasLayer(completedPathwayLine)) {
-      completedPathwayLine.addTo(map);
-    }
+    pathwayLine.setLatLngs(pointsToShow);
+    if (!map.hasLayer(pathwayLine)) pathwayLine.addTo(map);
   }
-
-  map.fitBounds(completedPathwayLine.getBounds(), { padding: [50, 50] });
   syncLayers();
 }
 
-function hideCompletedPathway() {
-  if (completedPathwayLine && map.hasLayer(completedPathwayLine)) {
-    map.removeLayer(completedPathwayLine);
+function syncReplaySlider() {
+  const slider = document.getElementById("replaySlider");
+  const label = document.getElementById("replayLabel");
+  if (!slider || !label) return;
+  const maxIdx = Math.max(0, gpsTrail.length - 1);
+  slider.max = String(maxIdx);
+  if (!isReplaying) {
+    slider.value = String(maxIdx);
   }
+  label.textContent = (gpsTrail.length ? (Number(slider.value) + 1) : 0) + " / " + gpsTrail.length;
 }
+
+window.scrubReplay = function(val) {
+  const idx = Number(val);
+  if (!gpsTrail[idx]) return;
+  const slice = gpsTrail.slice(0, idx + 1);
+  updateTrailPolyline(slice);
+  if (driverMarker) driverMarker.setLatLng(gpsTrail[idx]);
+  document.getElementById("replayLabel").textContent = (idx + 1) + " / " + gpsTrail.length;
+};
+
+window.toggleReplay = function() {
+  const btn = document.getElementById("replayBtn");
+  const slider = document.getElementById("replaySlider");
+  if (isReplaying) {
+    clearInterval(replayTimer);
+    isReplaying = false;
+    btn.textContent = "Play";
+    return;
+  }
+  if (gpsTrail.length < 2) return;
+  isReplaying = true;
+  btn.textContent = "Pause";
+  let idx = Number(slider.value) >= gpsTrail.length - 1 ? 0 : Number(slider.value);
+  replayTimer = setInterval(() => {
+    idx++;
+    if (idx >= gpsTrail.length) {
+      clearInterval(replayTimer);
+      isReplaying = false;
+      btn.textContent = "Play";
+      return;
+    }
+    slider.value = String(idx);
+    window.scrubReplay(idx);
+  }, 400);
+};
 
 function checkDestinationArrival() {
   if (manualArrivalConfirmed) {
-    if (!hasArrivedAtDestination) {
-      hasArrivedAtDestination = true;
-      revealCompletedPathway();
-    } else if (completedPathwayLine && gpsTrail.length >= 2) {
-      completedPathwayLine.setLatLngs(gpsTrail);
-    }
-    renderTripSummary();
-    return;
-  }
-
-  if (!destination || !driverCoords) {
-    hasArrivedAtDestination = false;
-    hideCompletedPathway();
-    renderTripSummary();
-    return;
-  }
-
-  const distMeters = getDistanceToDestinationMeters();
-  if (distMeters !== null && distMeters <= ARRIVAL_THRESHOLD_METERS) {
-    if (!hasArrivedAtDestination) {
-      hasArrivedAtDestination = true;
-      revealCompletedPathway();
-    } else if (completedPathwayLine && gpsTrail.length >= 2) {
-      completedPathwayLine.setLatLngs(gpsTrail);
-    }
+    hasArrivedAtDestination = true;
+  } else if (destination && driverCoords) {
+    const distMeters = getDistanceToDestinationMeters();
+    hasArrivedAtDestination = distMeters !== null && distMeters <= ARRIVAL_THRESHOLD_METERS;
   } else {
     hasArrivedAtDestination = false;
-    hideCompletedPathway();
   }
 
+  updateTrailPolyline(gpsTrail);
+  syncReplaySlider();
   renderTripSummary();
 }
 
-// Management confirms arrival
 window.confirmManualArrival = function() {
   manualArrivalConfirmed = true;
   hasArrivedAtDestination = true;
   saveTrail();
-  revealCompletedPathway();
+  updateTrailPolyline(gpsTrail);
   renderTripSummary();
 };
-
-// ===================================
-// 7. GPS MOVEMENT & DISTANCE CALCULATION
-// ===================================
-
-function recordGpsCoordinate(newPos) {
-  if (!gpsTrail.length) {
-    gpsTrail = [newPos];
-    saveTrail();
-    return 0;
-  }
-
-  const prevPos = gpsTrail[gpsTrail.length - 1];
-  const movedMeters = distanceBetween(prevPos, newPos);
-
-  if (movedMeters >= 3) {
-    totalGpsDistanceMeters += movedMeters;
-    gpsTrail.push(newPos);
-    saveTrail();
-  }
-
-  return movedMeters;
-}
 
 function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accuracy = null) {
   const pos = [Number(lat), Number(lng)];
@@ -533,7 +529,7 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accura
     }
   }
 
-  if (!hasArrivedAtDestination && (movedMeters >= 1 || !hasFittedInitialView)) {
+  if (!isReplaying && !hasArrivedAtDestination && (movedMeters >= 1 || !hasFittedInitialView)) {
     map.panTo(pos, { animate: true });
   }
 
@@ -545,12 +541,11 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accura
     document.getElementById("gpsStatus").style.color = "#188038";
   }
 
-  syncLayers();
   checkDestinationArrival();
 }
 
 function fitInitialMap() {
-  const pts = [];
+  const pts = [...gpsTrail];
   if (origin) pts.push(origin);
   if (destination) pts.push(destination);
   if (driverCoords) pts.push(driverCoords);
@@ -561,10 +556,6 @@ function fitInitialMap() {
     map.setView(driverCoords, 15);
   }
 }
-
-// ===================================
-// 8. MOBILE PHONE GPS TRACKING & UPLOAD
-// ===================================
 
 async function pushMobileGpsToSheet(lat, lng, accuracy) {
   if (!APPS_SCRIPT_URL) return;
@@ -584,7 +575,6 @@ async function pushMobileGpsToSheet(lat, lng, accuracy) {
 
 function startLiveDeviceGpsTracking() {
   const gpsStatusEl = document.getElementById("gpsStatus");
-
   if (!("geolocation" in navigator)) {
     gpsStatusEl.textContent = "GPS not supported on this mobile device.";
     gpsStatusEl.style.color = "#d93025";
@@ -596,7 +586,6 @@ function startLiveDeviceGpsTracking() {
       const lat = pos.coords.latitude;
       const lng = pos.coords.longitude;
       const accuracy = pos.coords.accuracy;
-
       const note = "Mobile GPS active (±" + Math.round(accuracy) + "m) • " + new Date().toLocaleTimeString();
       updateDriverMarker(lat, lng, driverLabel, note, accuracy);
       pushMobileGpsToSheet(lat, lng, accuracy);
@@ -610,17 +599,9 @@ function startLiveDeviceGpsTracking() {
       gpsStatusEl.textContent = "Mobile GPS off/denied: " + err.message;
       gpsStatusEl.style.color = "#d93025";
     },
-    {
-      enableHighAccuracy: true,
-      maximumAge: 3000,
-      timeout: 15000
-    }
+    { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
   );
 }
-
-// ===================================
-// 8B. APPS SCRIPT DRIVER GPS POLLING
-// ===================================
 
 async function fetchDriverGpsFromSheet() {
   const gpsStatusEl = document.getElementById("gpsStatus");
@@ -665,43 +646,33 @@ async function fetchDriverGpsFromSheet() {
   }
 }
 
-// ===================================
-// 9. RESET
-// ===================================
-
 window.resetRoute = function() {
+  clearInterval(replayTimer);
+  isReplaying = false;
+  document.getElementById("replayBtn").textContent = "Play";
   totalGpsDistanceMeters = 0;
   hasArrivedAtDestination = false;
   manualArrivalConfirmed = false;
   gpsTrail = origin ? [origin] : [];
   if (driverCoords) gpsTrail.push([...driverCoords]);
   localStorage.removeItem(STORAGE_KEY);
-  hideCompletedPathway();
+  if (pathwayLine && map.hasLayer(pathwayLine)) map.removeLayer(pathwayLine);
+  pathwayLine = null;
+  syncReplaySlider();
   renderTripSummary();
   fitInitialMap();
 };
 
-// ===================================
-// 10. INITIALIZE
-// ===================================
-
 function initTracker() {
   const gpsStatusEl = document.getElementById("gpsStatus");
-
   loadSavedTrail();
 
   if (origin) {
-    loadingMarker = L.marker(origin)
-      .addTo(map)
-      .bindPopup("Loading Point");
+    loadingMarker = L.marker(origin).addTo(map).bindPopup("Loading Point");
   }
-
   if (destination) {
-    deliveryMarker = L.marker(destination, { icon: redDestinationIcon })
-      .addTo(map)
-      .bindPopup("Delivery Point (Destination)");
+    deliveryMarker = L.marker(destination, { icon: redDestinationIcon }).addTo(map).bindPopup("Delivery Point (Destination)");
   }
-
   if (driverCoords) {
     updateDriverMarker(driverCoords[0], driverCoords[1], driverLabel);
     fitInitialMap();
@@ -722,7 +693,6 @@ function initTracker() {
 }
 
 initTracker();
-
 </script>
 
 </body>
