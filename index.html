@@ -217,7 +217,6 @@ const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxVKcio3bukWqtd
 const SHEET_POLL_MS = 5000;
 const ENABLE_MOBILE_GPS_UPLOAD = true;
 
-// Identifier lookup only (actual driver/trip details follow URL params & Google Sheet data)
 const DRIVER_LOOKUP_BY_ID = {
   "79934222": { name: "Ronie Nuenay", coords: [9.97286, 122.82371] },
   "81576382": { name: "Christian Isidro", coords: [10.32665574, 123.93317065] },
@@ -296,7 +295,7 @@ let driverLabel = trackerId ? (driverNameOnly + " (" + trackerId + ")") : driver
 let driverCoords = explicitDriverCoords || (lookupInfo ? lookupInfo.coords : null) || origin;
 
 function getStorageKey() {
-  return "fleet_sheet_trip_" + (trackerId || "none") + "_" + (tripId || "default") + "_" + (tripDate || "nodate").replace(/[\/\s]+/g, "-");
+  return "fleet_sheet_trip_v2_" + (trackerId || "none") + "_" + (tripId || "default") + "_" + (tripDate || "nodate").replace(/[\/\s]+/g, "-");
 }
 
 const redDestinationIcon = L.divIcon({
@@ -326,7 +325,7 @@ const satelliteLayer = L.tileLayer(
 );
 
 const map = L.map("map", {
-  center: driverCoords || origin || destination || [10.3157, 123.8854],
+  center: origin || destination || driverCoords || [10.3157, 123.8854],
   zoom: 13,
   layers: [satelliteLayer]
 });
@@ -499,6 +498,7 @@ function syncLayers() {
   if (driverMarker && map.hasLayer(driverMarker)) driverMarker.setZIndexOffset(800);
 }
 
+// Builds road pathway strictly from Loading Point (origin) to Delivery Point (destination)
 async function buildDeliveryRoadHistory() {
   if (replayHistoryPoints.length >= 2) {
     return replayHistoryPoints;
@@ -506,20 +506,29 @@ async function buildDeliveryRoadHistory() {
 
   const waypoints = [];
   if (origin) waypoints.push(origin);
+
+  // Include intermediate recorded points only if they lie reasonably between origin and destination
   deliveryTrail.forEach(pt => {
-    if (!waypoints.length || distanceBetween(waypoints[waypoints.length - 1], pt) >= 25) {
-      waypoints.push(pt);
+    if (!origin || !destination) return;
+    const distFromOrigin = distanceBetween(origin, pt);
+    const distToDest = distanceBetween(pt, destination);
+    const totalLeg = Math.max(distanceBetween(origin, destination), 500);
+    if (distFromOrigin > 30 && distToDest > 30 && (distFromOrigin + distToDest) <= totalLeg * 1.6) {
+      if (!waypoints.length || distanceBetween(waypoints[waypoints.length - 1], pt) >= 50) {
+        waypoints.push(pt);
+      }
     }
   });
+
   if (destination) {
-    if (!waypoints.length || distanceBetween(waypoints[waypoints.length - 1], destination) >= 15) {
+    if (!waypoints.length || distanceBetween(waypoints[waypoints.length - 1], destination) >= 10) {
       waypoints.push(destination);
     }
   }
 
   if (waypoints.length < 2) return waypoints;
 
-  const step = Math.max(1, Math.floor(waypoints.length / 22));
+  const step = Math.max(1, Math.floor(waypoints.length / 20));
   const sampled = waypoints.filter((_, idx) => idx === 0 || idx === waypoints.length - 1 || idx % step === 0);
   const coordString = sampled.map(pt => pt[1] + "," + pt[0]).join(";");
 
@@ -625,9 +634,7 @@ async function revealCompletedPathway() {
     if (!map.hasLayer(pathwayLine)) pathwayLine.addTo(map);
   }
 
-  const boundsPts = [...roadHistory];
-  if (driverCoords) boundsPts.push(driverCoords);
-  map.fitBounds(L.latLngBounds(boundsPts), { padding: [50, 50] });
+  map.fitBounds(L.latLngBounds(roadHistory), { padding: [50, 50] });
   syncLayers();
   syncReplaySlider(roadHistory);
 }
@@ -740,15 +747,17 @@ function fitInitialMap() {
 
   if (pts.length >= 2) {
     map.fitBounds(L.latLngBounds(pts), { padding: [50, 50] });
-  } else if (driverCoords) {
-    map.setView(driverCoords, 14);
   } else if (origin) {
     map.setView(origin, 14);
+  } else if (driverCoords) {
+    map.setView(driverCoords, 14);
   }
 }
 
 async function geocodeAddressIfNeeded(addressText) {
-  if (!addressText || getCoordinate(addressText)) return getCoordinate(addressText);
+  if (!addressText) return null;
+  const direct = getCoordinate(addressText);
+  if (direct) return direct;
   try {
     const res = await fetch(
       "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + encodeURIComponent(addressText)
@@ -808,7 +817,7 @@ function startLiveDeviceGpsTracking() {
   );
 }
 
-function applySheetTripMetadata(data) {
+async function applySheetTripMetadata(data) {
   if (!data || typeof data !== "object") return;
 
   if (data.driverName || data.driver) {
@@ -839,8 +848,9 @@ function applySheetTripMetadata(data) {
     }
   }
 
-  const sheetOrigin = getCoordinate(data.origin || data.originCoords);
-  const sheetDest = getCoordinate(data.destination || data.destCoords);
+  const sheetOrigin = getCoordinate(data.origin || data.originCoords) || (loadingLabel ? await geocodeAddressIfNeeded(loadingLabel) : null);
+  const sheetDest = getCoordinate(data.destination || data.destCoords) || (deliveryLabel ? await geocodeAddressIfNeeded(deliveryLabel) : null);
+
   if (sheetOrigin) origin = sheetOrigin;
   if (sheetDest) destination = sheetDest;
 
@@ -866,7 +876,7 @@ async function fetchDriverGpsFromSheet() {
     const res = await fetch(url, { signal: controller.signal });
     const data = await res.json();
 
-    applySheetTripMetadata(data);
+    await applySheetTripMetadata(data);
 
     if (!isCompletedStatus() && data && Array.isArray(data.trail) && data.trail.length > 0) {
       data.trail.forEach(pt => {
