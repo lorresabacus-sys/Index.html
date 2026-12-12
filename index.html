@@ -213,7 +213,7 @@ button:hover {
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
 <script>
-const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxVKcio3bukWqtdWK1VYK6axOvzXe-BpJ6yx17xCAQMgIJEREY1MJzlMVYAduiR92KtSQ/exec";
+const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbw77tonz0fzqVlF7AwmKFkW3Zh7mJ2KOMES6wc5zHA0oMA9enq8T3y4vMcoKvxIWHmpIg/exec";
 const SHEET_POLL_MS = 5000;
 const ENABLE_MOBILE_GPS_UPLOAD = true;
 
@@ -497,7 +497,6 @@ function syncLayers() {
   if (driverMarker && map.hasLayer(driverMarker)) driverMarker.setZIndexOffset(800);
 }
 
-// Builds pathway from start (origin) to destination
 async function buildDeliveryRoadHistory() {
   if (replayHistoryPoints.length >= 2) {
     return replayHistoryPoints;
@@ -869,14 +868,22 @@ async function fetchDriverGpsFromSheet() {
 
     await applySheetTripMetadata(data);
 
-    if (!isCompletedStatus() && data && Array.isArray(data.trail) && data.trail.length > 0) {
-      data.trail.forEach(pt => {
-        const validPt = getCoordinate(pt);
-        if (validPt) recordDeliveryCoordinate(validPt);
-      });
+    if (data && Array.isArray(data.trail) && data.trail.length > 0) {
+      const validTrail = data.trail.map(pt => getCoordinate(pt)).filter(Boolean);
+      if (validTrail.length > 0) {
+        if (isCompletedStatus()) {
+          deliveryTrail = validTrail;
+          replayHistoryPoints = validTrail;
+          deliveryDistanceMeters = computePathDistanceMeters(validTrail);
+          saveState();
+          revealCompletedPathway();
+        } else {
+          validTrail.forEach(pt => recordDeliveryCoordinate(pt));
+        }
+      }
     }
 
-    if (!isCompletedStatus() && data && data.ok && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
+    if (data && data.ok && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
       const validPos = getCoordinate(data.lat + "," + data.lng);
       if (validPos) {
         const note = "Sheet GPS (" + (trackerId || driverNameOnly) + ") • " + (data.updatedAt || new Date().toLocaleTimeString());
@@ -964,3 +971,4 @@ initTracker();
 
 </body>
 </html>
+```[cite: 5]
