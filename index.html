@@ -294,7 +294,7 @@ let driverCoords = explicitDriverCoords || origin || (lookupInfo ? lookupInfo.co
 function getStorageKey() {
   const oKey = origin ? origin[0].toFixed(5) + "_" + origin[1].toFixed(5) : "noo";
   const dKey = destination ? destination[0].toFixed(5) + "_" + destination[1].toFixed(5) : "nod";
-  return "fleet_trip_v3_" + (tripId || "default") + "_" + (tripDate || "nodate").replace(/[\/\s]+/g, "-") + "_" + oKey + "_" + dKey;
+  return "fleet_trip_v4_" + (tripId || "default") + "_" + (tripDate || "nodate").replace(/[\/\s]+/g, "-") + "_" + oKey + "_" + dKey;
 }
 
 const redDestinationIcon = L.divIcon({
@@ -346,6 +346,7 @@ let replayHistoryPoints = [];
 let deliveryDistanceMeters = 0;
 let isDeliveryLocked = false;
 let hasArrivedAtDestination = false;
+let hasSignalCutOrStop = false;
 let hasFittedInitialView = false;
 let replayTimer = null;
 let isReplaying = false;
@@ -385,23 +386,52 @@ function computePathDistanceMeters(pts) {
   return total;
 }
 
+function samePoint(a, b) {
+  if (!a || !b) return false;
+  return Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7;
+}
+
 function recordDeliveryCoordinate(newPos) {
-  if (isCompletedStatus()) return 0;
+  if (!Array.isArray(newPos) || newPos.length !== 2) return 0;
 
   if (!deliveryTrail.length) {
     deliveryTrail = [newPos];
+    deliveryDistanceMeters = 0;
+    replayHistoryPoints = [...deliveryTrail];
     saveState();
     return 0;
   }
 
   const prevPos = deliveryTrail[deliveryTrail.length - 1];
+  if (samePoint(prevPos, newPos)) return 0;
+
   const movedMeters = distanceBetween(prevPos, newPos);
-  if (movedMeters >= 3) {
+  if (movedMeters >= 2) {
     deliveryTrail.push(newPos);
     deliveryDistanceMeters = computePathDistanceMeters(deliveryTrail);
+    replayHistoryPoints = [...deliveryTrail];
     saveState();
   }
   return movedMeters;
+}
+
+function setActualTrailPoints(pts) {
+  const valid = (Array.isArray(pts) ? pts : []).map(getCoordinate).filter(Boolean);
+  if (valid.length === 0) return;
+
+  const merged = [];
+  for (let i = 0; i < valid.length; i++) {
+    if (!merged.length || distanceBetween(merged[merged.length - 1], valid[i]) >= 2) {
+      merged.push(valid[i]);
+    }
+  }
+
+  if (merged.length >= deliveryTrail.length) {
+    deliveryTrail = merged;
+    replayHistoryPoints = [...merged];
+    deliveryDistanceMeters = computePathDistanceMeters(merged);
+    saveState();
+  }
 }
 
 function loadSavedState() {
@@ -412,30 +442,33 @@ function loadSavedState() {
       if (Array.isArray(parsed.trail) && parsed.trail.length > 0) {
         deliveryTrail = parsed.trail.filter(pt => getCoordinate(pt));
       }
-      if (Array.isArray(parsed.replayPoints) && parsed.replayPoints.length >= 2) {
-        replayHistoryPoints = parsed.replayPoints;
+      if (Array.isArray(parsed.replayPoints) && parsed.replayPoints.length > 0) {
+        replayHistoryPoints = parsed.replayPoints.filter(pt => getCoordinate(pt));
       }
       if (parsed.locked) {
         isDeliveryLocked = true;
         hasArrivedAtDestination = true;
       }
-      deliveryDistanceMeters = Number(parsed.distance) || computePathDistanceMeters(replayHistoryPoints.length >= 2 ? replayHistoryPoints : deliveryTrail);
+      const activePts = replayHistoryPoints.length >= 2 ? replayHistoryPoints : deliveryTrail;
+      deliveryDistanceMeters = computePathDistanceMeters(activePts);
     }
   } catch (e) {}
 
-  if (!isCompletedStatus() && urlTrailPoints.length > 0) {
-    urlTrailPoints.forEach(pt => recordDeliveryCoordinate(pt));
+  if (urlTrailPoints.length > 0) {
+    setActualTrailPoints(urlTrailPoints);
   }
 
   if (!deliveryTrail.length && origin) {
-    deliveryTrail.push(origin);
+    deliveryTrail = [origin];
+    replayHistoryPoints = [origin];
   }
 
-  if (!isCompletedStatus() && driverCoords && (!destination || distanceBetween(driverCoords, destination) > ARRIVAL_THRESHOLD_METERS)) {
+  if (driverCoords && !deliveryTrail.length) {
     recordDeliveryCoordinate(driverCoords);
   }
 
-  deliveryDistanceMeters = computePathDistanceMeters(replayHistoryPoints.length >= 2 ? replayHistoryPoints : deliveryTrail);
+  const activePts = replayHistoryPoints.length >= 2 ? replayHistoryPoints : deliveryTrail;
+  deliveryDistanceMeters = computePathDistanceMeters(activePts);
   saveState();
 }
 
@@ -465,19 +498,25 @@ function getDistanceToDestinationMeters() {
 function renderTripSummary() {
   const lines = [];
   const arriveBtn = document.getElementById("arriveBtn");
+  const pts = replayHistoryPoints.length >= 2 ? replayHistoryPoints : deliveryTrail;
+  const actualDistMeters = computePathDistanceMeters(pts);
+  deliveryDistanceMeters = actualDistMeters;
+  const kmToShow = (actualDistMeters / 1000).toFixed(2);
 
   if (hasArrivedAtDestination || isCompletedStatus()) {
-    const kmToShow = (deliveryDistanceMeters / 1000).toFixed(2);
-    lines.push("Status: <b style='color:#4ade80;'>" + (tripStatus || "Completed") + " (Pathway Locked)</b>");
-    lines.push("Total Distance Travelled: <b>" + kmToShow + " km</b>");
-    lines.push("Pathway: <b>Loading &rarr; Destination" + (tripDate ? " (" + tripDate + ")" : "") + "</b>");
+    lines.push("Status: <b style='color:#4ade80;'>" + (tripStatus || "Completed") + " (Actual Trail)</b>");
+    lines.push("Actual Distance Travelled: <b>" + kmToShow + " km</b> (" + pts.length + " pts)");
+    lines.push("Pathway: <b>Recorded Driver Trail</b>");
   } else {
-    lines.push("Status: " + (tripStatus || "On-Going"));
+    lines.push("Status: <b style='color:#facc15;'>" + (tripStatus || "On-Going") + "</b>");
+    lines.push("Actual Distance Travelled: <b>" + kmToShow + " km</b> (" + pts.length + " pts)");
     if (destination && driverCoords) {
       const distToDestKm = (getDistanceToDestinationMeters() / 1000).toFixed(2);
-      lines.push("Distance to Destination: " + distToDestKm + " km");
+      lines.push("Remaining to Destination: <b>" + distToDestKm + " km</b>");
     }
-    lines.push("Pathway &amp; Total Distance: <i>Revealed upon arrival at destination</i>");
+    if (hasSignalCutOrStop) {
+      lines.push("<span style='color:#fb923c;'>Note: Stopped / signal cut before destination — showing last recorded points.</span>");
+    }
   }
 
   if (arriveBtn) {
@@ -497,50 +536,14 @@ function syncLayers() {
   if (driverMarker && map.hasLayer(driverMarker)) driverMarker.setZIndexOffset(800);
 }
 
-async function buildDeliveryRoadHistory() {
-  if (replayHistoryPoints.length >= 2) {
-    return replayHistoryPoints;
-  }
-
-  if (deliveryTrail.length >= 3 && isCompletedStatus()) {
-    replayHistoryPoints = [...deliveryTrail];
-    deliveryDistanceMeters = computePathDistanceMeters(replayHistoryPoints);
-    saveState();
-    return replayHistoryPoints;
-  }
-
-  const waypoints = [];
-  if (origin) waypoints.push(origin);
-  if (destination && (!origin || distanceBetween(origin, destination) >= 5)) {
-    waypoints.push(destination);
-  }
-
-  if (waypoints.length < 2) return waypoints;
-
-  const coordString = waypoints.map(pt => pt[1] + "," + pt[0]).join(";");
-  try {
-    const res = await fetch(
-      "https://router.project-osrm.org/route/v1/driving/" + coordString + "?overview=full&geometries=geojson"
-    );
-    const json = await res.json();
-    if (json && json.routes && json.routes[0] && json.routes[0].geometry) {
-      const roadCoords = json.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
-      if (roadCoords.length >= 2) {
-        replayHistoryPoints = roadCoords;
-        deliveryDistanceMeters = Number(json.routes[0].distance) || computePathDistanceMeters(roadCoords);
-        saveState();
-        return replayHistoryPoints;
-      }
-    }
-  } catch (e) {}
-
-  replayHistoryPoints = waypoints;
-  deliveryDistanceMeters = computePathDistanceMeters(replayHistoryPoints);
-  saveState();
-  return replayHistoryPoints;
+// Uses ONLY recorded driver GPS points (no OSRM route substitution)
+function getActualDriverPathway() {
+  if (replayHistoryPoints.length >= 2) return replayHistoryPoints;
+  if (deliveryTrail.length >= 2) return deliveryTrail;
+  return [];
 }
 
-function syncReplaySlider(points = replayHistoryPoints) {
+function syncReplaySlider(points = getActualDriverPathway()) {
   const slider = document.getElementById("replaySlider");
   const counter = document.getElementById("replayCounter");
   const maxIdx = Math.max(0, points.length - 1);
@@ -552,27 +555,30 @@ function syncReplaySlider(points = replayHistoryPoints) {
 }
 
 window.scrubReplay = function(val) {
-  const idx = Number(val);
-  if (!replayHistoryPoints[idx]) return;
-  const slice = replayHistoryPoints.slice(0, idx + 1);
+  const pts = getActualDriverPathway();
+  const idx = Math.max(0, Math.min(pts.length - 1, Number(val)));
+  if (!pts[idx]) return;
+  const slice = pts.slice(0, idx + 1);
   if (pathwayLine && slice.length >= 2) {
     pathwayLine.setLatLngs(slice);
   }
   if (driverMarker) {
-    driverMarker.setLatLng(replayHistoryPoints[idx]);
+    driverMarker.setLatLng(pts[idx]);
   }
-  document.getElementById("replayCounter").textContent = (idx + 1) + " / " + replayHistoryPoints.length;
+  document.getElementById("replayCounter").textContent = (idx + 1) + " / " + pts.length;
 };
 
 window.stepReplay = function(delta) {
+  const pts = getActualDriverPathway();
   const slider = document.getElementById("replaySlider");
-  const maxIdx = Math.max(0, replayHistoryPoints.length - 1);
+  const maxIdx = Math.max(0, pts.length - 1);
   const next = Math.max(0, Math.min(maxIdx, Number(slider.value) + delta));
   slider.value = String(next);
   window.scrubReplay(next);
 };
 
 window.toggleReplay = function() {
+  const pts = getActualDriverPathway();
   const btn = document.getElementById("replayBtn");
   const slider = document.getElementById("replaySlider");
   if (isReplaying) {
@@ -581,15 +587,16 @@ window.toggleReplay = function() {
     btn.textContent = "Play";
     return;
   }
-  if (replayHistoryPoints.length < 2) return;
+  if (pts.length < 2) return;
   isReplaying = true;
   btn.textContent = "Pause";
-  let idx = Number(slider.value) >= replayHistoryPoints.length - 1 ? 0 : Number(slider.value);
+  let idx = Number(slider.value) >= pts.length - 1 ? 0 : Number(slider.value);
   replayTimer = setInterval(() => {
+    const currentPts = getActualDriverPathway();
     idx += 2;
-    if (idx >= replayHistoryPoints.length) {
-      slider.value = String(replayHistoryPoints.length - 1);
-      window.scrubReplay(replayHistoryPoints.length - 1);
+    if (idx >= currentPts.length) {
+      slider.value = String(currentPts.length - 1);
+      window.scrubReplay(currentPts.length - 1);
       clearInterval(replayTimer);
       isReplaying = false;
       btn.textContent = "Play";
@@ -600,58 +607,56 @@ window.toggleReplay = function() {
   }, 50);
 };
 
-async function revealCompletedPathway() {
-  isDeliveryLocked = true;
-  hasArrivedAtDestination = true;
-
-  const roadHistory = await buildDeliveryRoadHistory();
+function drawActualPathway(fitToBounds = false) {
+  const pts = getActualDriverPathway();
+  deliveryDistanceMeters = computePathDistanceMeters(pts);
   renderTripSummary();
 
-  if (!Array.isArray(roadHistory) || roadHistory.length < 2) return;
+  if (!Array.isArray(pts) || pts.length < 2) {
+    syncReplaySlider(pts);
+    return;
+  }
 
   if (!pathwayLine) {
-    pathwayLine = L.polyline(roadHistory, {
+    pathwayLine = L.polyline(pts, {
       color: "#2563eb",
       weight: 5,
       opacity: 0.95
     }).addTo(map);
   } else {
-    pathwayLine.setLatLngs(roadHistory);
+    pathwayLine.setLatLngs(pts);
     if (!map.hasLayer(pathwayLine)) pathwayLine.addTo(map);
   }
 
-  map.fitBounds(L.latLngBounds(roadHistory), { padding: [50, 50] });
+  if (fitToBounds) {
+    map.fitBounds(L.latLngBounds(pts), { padding: [50, 50] });
+  }
+
   syncLayers();
-  syncReplaySlider(roadHistory);
+  syncReplaySlider(pts);
 }
 
-function hideCompletedPathway() {
-  if (pathwayLine && map.hasLayer(pathwayLine)) {
-    map.removeLayer(pathwayLine);
-  }
-  syncReplaySlider([]);
+function revealCompletedPathway() {
+  isDeliveryLocked = true;
+  hasArrivedAtDestination = true;
+  drawActualPathway(true);
 }
 
 function checkDestinationArrival() {
-  if (isDeliveryLocked || isCompletedStatus()) {
-    revealCompletedPathway();
-    return;
-  }
-
-  if (!destination || !driverCoords) {
-    hasArrivedAtDestination = false;
-    hideCompletedPathway();
-    renderTripSummary();
-    return;
-  }
-
   const distMeters = getDistanceToDestinationMeters();
-  if (distMeters !== null && distMeters <= ARRIVAL_THRESHOLD_METERS) {
-    revealCompletedPathway();
+  const arrivedNow = distMeters !== null && distMeters <= ARRIVAL_THRESHOLD_METERS;
+
+  if (arrivedNow) {
+    hasArrivedAtDestination = true;
+    isDeliveryLocked = true;
+    drawActualPathway(false);
+    return;
+  }
+
+  if (isCompletedStatus()) {
+    drawActualPathway(false);
   } else {
-    hasArrivedAtDestination = false;
-    hideCompletedPathway();
-    renderTripSummary();
+    drawActualPathway(false);
   }
 }
 
@@ -688,10 +693,10 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accura
   if (!driverMarker) {
     driverMarker = L.marker(pos, { icon: googleMapsBlueGpsIcon })
       .addTo(map)
-      .bindPopup(label + (isCompletedStatus() ? " (Current Live GPS)" : ""));
+      .bindPopup(label + " (Last Recorded GPS)");
   } else {
     driverMarker.setLatLng(pos);
-    driverMarker.setPopupContent(label + (isCompletedStatus() ? " (Current Live GPS)" : ""));
+    driverMarker.setPopupContent(label + " (Last Recorded GPS)");
   }
 
   if (Number.isFinite(accuracy) && accuracy > 0) {
@@ -713,8 +718,9 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accura
     map.panTo(pos, { animate: true });
   }
 
+  const totalPts = getActualDriverPathway().length;
   document.getElementById("coordsInfo").textContent =
-    label + ": " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6) + " (" + (replayHistoryPoints.length || deliveryTrail.length) + " pts)";
+    label + ": " + pos[0].toFixed(6) + ", " + pos[1].toFixed(6) + " (" + totalPts + " pts)";
 
   if (moveNote) {
     document.getElementById("gpsStatus").textContent = moveNote;
@@ -726,17 +732,18 @@ function updateDriverMarker(lat, lng, label = driverLabel, moveNote = "", accura
 }
 
 function fitInitialMap() {
-  const pts = [];
+  const actualPts = getActualDriverPathway();
+  const pts = actualPts.length >= 2 ? [...actualPts] : [];
   if (origin) pts.push(origin);
   if (destination) pts.push(destination);
-  if (!isCompletedStatus() && driverCoords) pts.push(driverCoords);
+  if (driverCoords) pts.push(driverCoords);
 
   if (pts.length >= 2) {
     map.fitBounds(L.latLngBounds(pts), { padding: [50, 50] });
-  } else if (origin) {
-    map.setView(origin, 14);
   } else if (driverCoords) {
     map.setView(driverCoords, 14);
+  } else if (origin) {
+    map.setView(origin, 14);
   }
 }
 
@@ -783,6 +790,7 @@ function startLiveDeviceGpsTracking() {
 
   navigator.geolocation.watchPosition(
     function (pos) {
+      hasSignalCutOrStop = false;
       const lat = pos.coords.latitude;
       const lng = pos.coords.longitude;
       const accuracy = pos.coords.accuracy;
@@ -796,8 +804,10 @@ function startLiveDeviceGpsTracking() {
       }
     },
     function (err) {
-      gpsStatusEl.textContent = "Mobile GPS off/denied: " + err.message;
-      gpsStatusEl.style.color = "#f87171";
+      hasSignalCutOrStop = true;
+      gpsStatusEl.textContent = "Mobile GPS off/signal cut: " + err.message;
+      gpsStatusEl.style.color = "#fb923c";
+      renderTripSummary();
     },
     { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
   );
@@ -827,7 +837,7 @@ async function applySheetTripMetadata(data) {
   if (!params.get("destName") && (data.destName || data.deliveryPoint)) {
     deliveryLabel = cleanLabel(data.destName || data.deliveryPoint);
   }
-  if (!params.get("status") && data.status) {
+  if (!params.get("status") && data.status && data.status !== "ok") {
     tripStatus = cleanLabel(data.status);
     if (tripStatus.toLowerCase() === "completed" || tripStatus.toLowerCase() === "arrived") {
       isDeliveryLocked = true;
@@ -869,23 +879,14 @@ async function fetchDriverGpsFromSheet() {
     await applySheetTripMetadata(data);
 
     if (data && Array.isArray(data.trail) && data.trail.length > 0) {
-      const validTrail = data.trail.map(pt => getCoordinate(pt)).filter(Boolean);
-      if (validTrail.length > 0) {
-        if (isCompletedStatus()) {
-          deliveryTrail = validTrail;
-          replayHistoryPoints = validTrail;
-          deliveryDistanceMeters = computePathDistanceMeters(validTrail);
-          saveState();
-          revealCompletedPathway();
-        } else {
-          validTrail.forEach(pt => recordDeliveryCoordinate(pt));
-        }
-      }
+      setActualTrailPoints(data.trail);
+      drawActualPathway(false);
     }
 
     if (data && data.ok && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
       const validPos = getCoordinate(data.lat + "," + data.lng);
       if (validPos) {
+        hasSignalCutOrStop = false;
         const note = "Sheet GPS (" + (trackerId || driverNameOnly) + ") • " + (data.updatedAt || new Date().toLocaleTimeString());
         updateDriverMarker(validPos[0], validPos[1], driverLabel, note, null);
 
@@ -895,14 +896,18 @@ async function fetchDriverGpsFromSheet() {
         }
       }
     } else if (data && data.message && gpsStatusEl && !isMobilePhoneDevice()) {
-      gpsStatusEl.textContent = "Sheet: " + data.message;
-      gpsStatusEl.style.color = "#f87171";
+      hasSignalCutOrStop = true;
+      gpsStatusEl.textContent = "Sheet: " + data.message + " (showing last logged trail)";
+      gpsStatusEl.style.color = "#fb923c";
+      renderTripSummary();
     }
   } catch (err) {
     if (gpsStatusEl && !isMobilePhoneDevice()) {
+      hasSignalCutOrStop = true;
       const reason = err.name === "AbortError" ? "Request timed out" : err.message;
-      gpsStatusEl.textContent = "Sheet sync error: " + reason;
-      gpsStatusEl.style.color = "#f87171";
+      gpsStatusEl.textContent = "Sheet sync paused (" + reason + ") • showing last logged trail";
+      gpsStatusEl.style.color = "#fb923c";
+      renderTripSummary();
     }
   } finally {
     clearTimeout(timeoutId);
@@ -915,17 +920,16 @@ window.resetRoute = function() {
   document.getElementById("replayBtn").textContent = "Play";
   deliveryDistanceMeters = 0;
   hasArrivedAtDestination = false;
+  hasSignalCutOrStop = false;
   isDeliveryLocked = isCompletedStatus();
   replayHistoryPoints = [];
   deliveryTrail = origin ? [origin] : [];
   localStorage.removeItem(getStorageKey());
-  if (isDeliveryLocked) {
-    revealCompletedPathway();
-  } else {
-    hideCompletedPathway();
-    renderTripSummary();
-    fitInitialMap();
+  if (pathwayLine && map.hasLayer(pathwayLine)) {
+    map.removeLayer(pathwayLine);
   }
+  renderTripSummary();
+  fitInitialMap();
 };
 
 async function initTracker() {
@@ -952,6 +956,7 @@ async function initTracker() {
     renderTripSummary();
   }
 
+  drawActualPathway(false);
   fitInitialMap();
   hasFittedInitialView = true;
 
@@ -971,4 +976,3 @@ initTracker();
 
 </body>
 </html>
-```[cite: 5]
